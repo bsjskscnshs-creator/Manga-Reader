@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -117,6 +118,14 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _isSessionLoaded = MutableStateFlow(false)
+    val isSessionLoaded: StateFlow<Boolean> = _isSessionLoaded.asStateFlow()
+
+    private var lastOAuthLaunchMs: Long = 0L
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeUserId: Flow<String> = session.map { it.userId.ifBlank { "local" } }
 
@@ -137,6 +146,9 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     init {
         viewModelScope.launch {
+            // Wait for DataStore to emit the persisted session before rendering guest vs signed-in UI
+            repository.preferences.session.first()
+            _isSessionLoaded.value = true
             repository.ensureDefaultCategories()
             repository.checkSupabaseAndSync()
             // Periodic background sync check every 15 minutes while app is alive
@@ -150,6 +162,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun consumeMessage() {
         _uiMessage.value = null
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
     }
 
     fun showMessage(msg: String) {
@@ -300,21 +316,29 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch { repository.markAllNotificationsRead(currentUserId()) }
     }
 
-    // AUTH — sends requests directly to Supabase and surfaces real HTTP error messages
+    // AUTH — sends requests directly to Supabase, prevents double-taps, and surfaces Arabic error messages
     fun signIn(email: String, password: String) {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
+            _authError.value = null
             repository.signIn(email, password)
                 .onSuccess {
-                    val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
-                    _uiMessage.value = "✓ ${it.email}$roleNote"
+                    val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
+                    _uiMessage.value = "✓ تم تسجيل الدخول: ${it.email}$roleNote"
                 }
-                .onFailure { _uiMessage.value = it.message ?: "Sign-in failed" }
+                .onFailure {
+                    val msg = it.message ?: "فشل تسجيل الدخول."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
             _isBusy.value = false
         }
     }
 
     fun signInWithGoogle(activity: Activity) {
+        if (_isBusy.value) return
+        _authError.value = null
         if (GoogleAuthConfig.isConfigured) {
             viewModelScope.launch {
                 _isBusy.value = true
@@ -322,21 +346,34 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                     .onSuccess { outcome ->
                         repository.signInWithGoogle(outcome.idToken, outcome.rawNonce)
                             .onSuccess {
-                                val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
-                                _uiMessage.value = "✓ ${it.email}$roleNote"
+                                val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
+                                _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
                             }
-                            .onFailure { _uiMessage.value = it.message ?: "Supabase Google login failed" }
+                            .onFailure {
+                                val msg = it.message ?: "تعذر إتمام الدخول عبر Google في Supabase."
+                                _authError.value = msg
+                                _uiMessage.value = msg
+                            }
                     }
-                    .onFailure { _uiMessage.value = it.message ?: "Google Sign-In failed" }
+                    .onFailure {
+                        val msg = it.message ?: "تعذر اختيار حساب Google."
+                        _authError.value = msg
+                        _uiMessage.value = msg
+                    }
                 _isBusy.value = false
             }
         } else {
+            val now = System.currentTimeMillis()
+            if (now - lastOAuthLaunchMs < 1500L) return
+            lastOAuthLaunchMs = now
             // Optional GOOGLE_WEB_CLIENT_ID not set — launch Supabase Google OAuth browser flow with deep-link callback
             try {
                 val oauthIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SupabaseConfig.buildGoogleOAuthUrl()))
                 activity.startActivity(oauthIntent)
             } catch (t: Throwable) {
-                _uiMessage.value = t.message ?: "Unable to open Google OAuth browser"
+                val msg = t.message ?: "تعذر فتح متصفح تسجيل الدخول عبر Google."
+                _authError.value = msg
+                _uiMessage.value = msg
             }
         }
     }
@@ -344,40 +381,64 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     fun handleOAuthCallbackUri(uri: Uri) {
         viewModelScope.launch {
             _isBusy.value = true
+            _authError.value = null
             repository.handleOAuthCallback(uri)
                 .onSuccess {
-                    val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
-                    _uiMessage.value = "✓ ${it.email}$roleNote"
+                    val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
+                    _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
                 }
-                .onFailure { _uiMessage.value = it.message ?: "Google OAuth callback failed" }
+                .onFailure {
+                    val msg = it.message ?: "فشل إتمام الدخول عبر Google."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
             _isBusy.value = false
         }
     }
 
     fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String) {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
+            _authError.value = null
             repository.signUp(email, password, displayName)
                 .onSuccess { immediate ->
-                    _uiMessage.value = if (immediate) "✓ $email" else confirmEmailHint
+                    _uiMessage.value = if (immediate) "✓ تم إنشاء الحساب والدخول: $email" else confirmEmailHint
                 }
-                .onFailure { _uiMessage.value = it.message ?: "Sign-up failed" }
+                .onFailure {
+                    val msg = it.message ?: "تعذر إنشاء الحساب."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
             _isBusy.value = false
         }
     }
 
     fun resetPassword(email: String, sentMsg: String) {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
+            _authError.value = null
             repository.resetPassword(email)
                 .onSuccess { _uiMessage.value = sentMsg }
-                .onFailure { _uiMessage.value = it.message ?: "Reset failed" }
+                .onFailure {
+                    val msg = it.message ?: "تعذر إرسال رابط استعادة كلمة المرور."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
             _isBusy.value = false
         }
     }
 
     fun signOut() {
-        viewModelScope.launch { repository.signOut() }
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            repository.signOut()
+            _isBusy.value = false
+            _uiMessage.value = "تم تسجيل الخروج بنجاح."
+        }
     }
 
     fun updateProfileWithAvatar(displayName: String, bio: String, avatarUri: Uri?, existingUrl: String) {

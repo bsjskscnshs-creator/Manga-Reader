@@ -1,0 +1,244 @@
+package com.example
+
+import android.content.Context
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.PreferencesManager
+import com.example.core.StoredSession
+import com.example.data.remote.SupabaseClient
+import com.example.data.remote.SupabaseErrorTranslator
+import com.example.data.remote.SupabaseHttpException
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AuthAndSessionTest {
+
+    private fun fakeClient(
+        apiKey: String = "sb_publishable_test_key_12345",
+        handler: (Request) -> Pair<Int, String>
+    ): Pair<SupabaseClient, MutableList<Request>> {
+        val captured = mutableListOf<Request>()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            captured.add(req)
+            val (code, json) = handler(req)
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message(if (code in 200..299) "OK" else "Error")
+                .body(json.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        }
+        val okHttp = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val client = SupabaseClient(
+            httpClient = okHttp,
+            baseUrlProvider = { "https://example.supabase.co" },
+            apiKeyProvider = { apiKey }
+        )
+        return client to captured
+    }
+
+    @Test
+    fun `valid email sign in uses apikey header without Bearer publishable key and extracts avatar`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "jwt_access_123",
+                  "refresh_token": "jwt_refresh_456",
+                  "user": {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "email": "reader@example.com",
+                    "user_metadata": {
+                      "full_name": "Manga Reader",
+                      "avatar_url": "https://cdn.example.com/avatar.png"
+                    }
+                  }
+                }
+            """.trimIndent()
+        }
+
+        val result = client.signIn("reader@example.com", "secret123")
+        assertTrue(result.isSuccess)
+        val auth = result.getOrThrow()
+        assertEquals("jwt_access_123", auth.accessToken)
+        assertEquals("jwt_refresh_456", auth.refreshToken)
+        assertEquals("11111111-1111-1111-1111-111111111111", auth.userId)
+        assertEquals("Manga Reader", auth.displayName)
+        assertEquals("https://cdn.example.com/avatar.png", auth.avatarUrl)
+
+        val sent = requests.single()
+        assertEquals("POST", sent.method)
+        assertTrue(sent.url.toString().endsWith("/auth/v1/token?grant_type=password"))
+        assertEquals("sb_publishable_test_key_12345", sent.header("apikey"))
+        assertNull("sb_publishable_ key must NOT be sent as Bearer token", sent.header("Authorization"))
+    }
+
+    @Test
+    fun `wrong password returns Arabic Supabase error message`() = runBlocking {
+        val (client, _) = fakeClient {
+            400 to """{"error":"invalid_grant","error_description":"Invalid login credentials"}"""
+        }
+
+        val result = client.signIn("reader@example.com", "wrongpass")
+        assertTrue(result.isFailure)
+        val err = result.exceptionOrNull()
+        assertTrue(err is SupabaseHttpException)
+        assertTrue(err!!.message!!.contains("غير صحيحة"))
+    }
+
+    @Test
+    fun `unconfirmed email returns Arabic verification message`() = runBlocking {
+        val (client, _) = fakeClient {
+            400 to """{"error":"email_not_confirmed","msg":"Email not confirmed"}"""
+        }
+
+        val result = client.signIn("new@example.com", "secret123")
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("غير مؤكد"))
+    }
+
+    @Test
+    fun `google id token sign in calls id_token grant endpoint`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "google_jwt",
+                  "refresh_token": "google_refresh",
+                  "user": {
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "email": "user@gmail.com",
+                    "user_metadata": { "name": "Google User", "picture": "https://lh3.googleusercontent.com/pic" }
+                  }
+                }
+            """.trimIndent()
+        }
+
+        val result = client.signInWithGoogleIdToken("id_tok_xyz", "raw_nonce")
+        assertTrue(result.isSuccess)
+        assertEquals("https://lh3.googleusercontent.com/pic", result.getOrThrow().avatarUrl)
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/token?grant_type=id_token"))
+    }
+
+    @Test
+    fun `ensureProfileRow uses ignore-duplicates and falls back if email column missing`() = runBlocking {
+        var attempt = 0
+        val (client, requests) = fakeClient { _ ->
+            attempt++
+            if (attempt == 1) {
+                400 to """{"message":"Could not find the 'email' column of 'profiles' in the schema cache"}"""
+            } else {
+                201 to "[]"
+            }
+        }
+
+        val result = client.ensureProfileRow(
+            accessToken = "user_jwt",
+            userId = "33333333-3333-3333-3333-333333333333",
+            email = "user@example.com",
+            displayName = "Reader",
+            avatarUrl = "https://cdn.example.com/a.jpg"
+        )
+        assertTrue(result.isSuccess)
+        assertEquals(2, requests.size)
+        assertEquals("id", requests[0].url.queryParameter("on_conflict"))
+        assertEquals("resolution=ignore-duplicates", requests[0].header("Prefer"))
+        assertEquals("Bearer user_jwt", requests[0].header("Authorization"))
+    }
+
+    @Test
+    fun `refresh session hits refresh_token endpoint and updates tokens`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "new_access_jwt",
+                  "refresh_token": "new_refresh_jwt",
+                  "user": {
+                    "id": "44444444-4444-4444-4444-444444444444",
+                    "email": "reader@example.com"
+                  }
+                }
+            """.trimIndent()
+        }
+
+        val refreshed = client.refreshSession("old_refresh_jwt")
+        assertTrue(refreshed.isSuccess)
+        assertEquals("new_access_jwt", refreshed.getOrThrow().accessToken)
+        assertEquals("new_refresh_jwt", refreshed.getOrThrow().refreshToken)
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/token?grant_type=refresh_token"))
+    }
+
+    @Test
+    fun `signOut calls logout endpoint with bearer token`() = runBlocking {
+        val (client, requests) = fakeClient { 204 to "" }
+        val res = client.signOut("user_access_jwt")
+        assertTrue(res.isSuccess)
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/logout"))
+        assertEquals("Bearer user_access_jwt", requests.single().header("Authorization"))
+    }
+
+    @Test
+    fun `network exceptions translate to clear Arabic messages`() {
+        val offlineMsg = SupabaseErrorTranslator.translateNetworkError(UnknownHostException("no dns"))
+        val timeoutMsg = SupabaseErrorTranslator.translateNetworkError(SocketTimeoutException("timeout"))
+        assertTrue(offlineMsg.contains("اتصال"))
+        assertTrue(timeoutMsg.contains("مهلة"))
+    }
+
+    @Test
+    fun `preferences manager persists restores and clears session including avatar`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PreferencesManager(context)
+        val saved = StoredSession(
+            accessToken = "tok_abc",
+            refreshToken = "ref_def",
+            userId = "uid_999",
+            email = "test@example.com",
+            displayName = "Test User",
+            avatarUrl = "https://cdn.example.com/me.png",
+            isAdminVerified = false
+        )
+        prefs.saveSession(saved)
+
+        val restored = prefs.getSessionSnapshot()
+        assertTrue(restored.isSignedIn)
+        assertEquals("tok_abc", restored.accessToken)
+        assertEquals("ref_def", restored.refreshToken)
+        assertEquals("uid_999", restored.userId)
+        assertEquals("https://cdn.example.com/me.png", restored.avatarUrl)
+
+        prefs.clearSession()
+        val afterSignOut = prefs.getSessionSnapshot()
+        assertFalse(afterSignOut.isSignedIn)
+        assertEquals("", afterSignOut.accessToken)
+        assertEquals("", afterSignOut.avatarUrl)
+    }
+
+    @Test
+    fun `oauth callback uri parses access token and fragment correctly`() {
+        val uri = Uri.parse("mymanga://auth-callback#access_token=tok_1&refresh_token=ref_2&type=bearer")
+        assertEquals("mymanga", uri.scheme)
+        assertEquals("auth-callback", uri.host)
+        assertNotNull(uri.encodedFragment)
+        assertTrue(uri.encodedFragment!!.contains("access_token=tok_1"))
+    }
+}

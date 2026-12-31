@@ -12,36 +12,135 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 data class AuthResultData(
     val accessToken: String,
     val refreshToken: String,
     val userId: String,
     val email: String,
-    val displayName: String
+    val displayName: String,
+    val avatarUrl: String = ""
 )
 
 data class PingResult(
     val ok: Boolean,
     val httpCode: Int,
     val latencyMs: Long,
-    val message: String
+    val message: String,
+    val isMissingKey: Boolean = false
 )
 
-class SupabaseClient {
+class SupabaseHttpException(
+    val httpCode: Int,
+    val rawMessage: String,
+    val localizedMessageAr: String
+) : Exception(localizedMessageAr)
+
+object SupabaseErrorTranslator {
+    fun translateHttpError(httpCode: Int, rawMessage: String, errorCode: String = ""): String {
+        val combined = "$errorCode $rawMessage".lowercase()
+        return when {
+            combined.contains("invalid login credentials") ||
+                combined.contains("invalid_credentials") ||
+                combined.contains("invalid_grant") ->
+                "البريد الإلكتروني أو كلمة المرور غير صحيحة. تأكد من البيانات ثم حاول مجدداً."
+
+            combined.contains("email not confirmed") ||
+                combined.contains("email_not_confirmed") ->
+                "البريد الإلكتروني غير مؤكد بعد. يرجى فتح رسالة التفعيل في بريدك الإلكتروني ثم إعادة تسجيل الدخول."
+
+            combined.contains("no api key") ||
+                combined.contains("invalid api key") ||
+                combined.contains("invalid apikey") ->
+                "مفتاح SUPABASE_ANON_KEY غير صالح أو غير مضاف في إعدادات البناء (Secrets)."
+
+            combined.contains("user already registered") ||
+                combined.contains("already been registered") ||
+                combined.contains("email_exists") ||
+                combined.contains("already exists") ->
+                "هذا البريد الإلكتروني مسجل مسبقاً. يمكنك تسجيل الدخول أو استعادة كلمة المرور."
+
+            combined.contains("signup_disabled") ||
+                combined.contains("signups not allowed") ->
+                "إنشاء الحسابات الجديدة معطّل حالياً في إعدادات Supabase Auth."
+
+            combined.contains("weak password") ||
+                combined.contains("password should be") ->
+                "كلمة المرور ضعيفة. يرجى استخدام كلمة مرور مكوّنة من 6 أحرف على الأقل."
+
+            combined.contains("provider is not enabled") ||
+                combined.contains("unsupported provider") ->
+                "تسجيل الدخول بحساب Google غير مفعّل حالياً في إعدادات Supabase Auth."
+
+            combined.contains("rate limit") ||
+                combined.contains("too many requests") ||
+                httpCode == 429 ->
+                "تم إرسال محاولات كثيرة متتالية. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى."
+
+            combined.contains("token has expired") ||
+                combined.contains("jwt expired") ||
+                combined.contains("session not found") ||
+                combined.contains("invalid refresh token") ->
+                "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."
+
+            combined.contains("invalid email") ||
+                combined.contains("unable to validate email") ->
+                "صيغة البريد الإلكتروني غير صحيحة."
+
+            combined.contains("row-level security") ->
+                "ليس لديك صلاحية تنفيذ هذا الإجراء (RLS)."
+
+            rawMessage.isNotBlank() ->
+                "خطأ من Supabase (HTTP $httpCode): $rawMessage"
+
+            else ->
+                "حدث خطأ من الخادم (HTTP $httpCode)."
+        }
+    }
+
+    fun translateNetworkError(throwable: Throwable): String = when (throwable) {
+        is UnknownHostException -> "تعذر الوصول إلى خادم Supabase. تحقق من اتصال الإنترنت وحاول مجدداً."
+        is SocketTimeoutException -> "انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى."
+        is ConnectException -> "انقطع الاتصال بخادم Supabase. تحقق من الشبكة."
+        is SSLException -> "تعذر إنشاء اتصال آمن (HTTPS) مع الخادم."
+        is IOException -> "خطأ في الشبكة: ${throwable.message ?: "تعذر الاتصال بالإنترنت"}"
+        is SupabaseHttpException -> throwable.localizedMessageAr
+        else -> throwable.message?.takeIf { it.isNotBlank() } ?: "حدث خطأ غير متوقع."
+    }
+}
+
+class SupabaseClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
-        .build()
-
+        .build(),
+    private val baseUrlProvider: () -> String = { SupabaseConfig.url },
+    private val apiKeyProvider: () -> String = { SupabaseConfig.anonKey }
+) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    private fun baseUrl(): String = baseUrlProvider().trim().trimEnd('/')
+
+    private fun currentApiKey(): String = apiKeyProvider().trim().let { key ->
+        if (key.isBlank() || key.startsWith("MY_") || key == "null") "" else key
+    }
+
+    private fun hasValidKey(): Boolean {
+        val key = currentApiKey()
+        return key.startsWith("sb_publishable_") || key.length >= 20
+    }
+
     private fun baseHeaders(requestBuilder: Request.Builder, bearerToken: String? = null): Request.Builder {
-        val key = SupabaseConfig.anonKey
-        if (key.isNotBlank() && !key.startsWith("MY_") && key != "null") {
+        val key = currentApiKey()
+        if (key.isNotEmpty()) {
             requestBuilder.header("apikey", key)
         }
         requestBuilder.header("Content-Type", "application/json")
@@ -54,77 +153,118 @@ class SupabaseClient {
         return requestBuilder
     }
 
-    private fun parseError(body: String, fallbackCode: Int): String {
+    private fun extractErrorPair(body: String, fallbackCode: Int): Pair<String, String> {
         return try {
             val json = JSONObject(body)
-            json.optString("msg")
+            val msg = json.optString("msg")
                 .ifBlank { json.optString("error_description") }
                 .ifBlank { json.optString("message") }
                 .ifBlank { json.optString("error") }
                 .ifBlank { "HTTP $fallbackCode" }
+            val code = json.optString("error_code").ifBlank { json.optString("error") }
+            msg to code
         } catch (_: Throwable) {
-            body.take(180).ifBlank { "HTTP $fallbackCode" }
+            body.take(200).ifBlank { "HTTP $fallbackCode" } to ""
         }
     }
 
+    private fun buildHttpFailure(httpCode: Int, body: String): SupabaseHttpException {
+        val (raw, errorCode) = extractErrorPair(body, httpCode)
+        val arMsg = SupabaseErrorTranslator.translateHttpError(httpCode, raw, errorCode)
+        return SupabaseHttpException(httpCode, raw, arMsg)
+    }
+
+    private fun extractAuthUser(json: JSONObject, accessToken: String, refreshToken: String, fallbackEmail: String = ""): AuthResultData {
+        val user = if (json.has("user")) json.getJSONObject("user") else json
+        val meta = user.optJSONObject("user_metadata")
+        val email = user.optString("email", fallbackEmail)
+        val displayName = meta?.optString("full_name")
+            ?.ifBlank { meta.optString("name") }
+            ?.ifBlank { meta.optString("display_name") }
+            .orEmpty()
+            .ifBlank { email.substringBefore("@") }
+        val avatarUrl = meta?.optString("avatar_url")
+            ?.ifBlank { meta.optString("picture") }
+            .orEmpty()
+        return AuthResultData(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            userId = user.getString("id"),
+            email = email,
+            displayName = displayName,
+            avatarUrl = avatarUrl
+        )
+    }
+
     suspend fun checkHealth(): PingResult = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
+        val start = System.currentTimeMillis()
+        if (!hasValidKey()) {
             return@withContext PingResult(
                 ok = false,
                 httpCode = 0,
                 latencyMs = 0,
-                message = "SUPABASE_ANON_KEY is not configured in Secrets"
+                message = "مفتاح SUPABASE_ANON_KEY غير مضاف بعد في إعدادات البناء (Secrets).",
+                isMissingKey = true
             )
         }
-        val start = System.currentTimeMillis()
         try {
-            val url = "${SupabaseConfig.url}/rest/v1/categories?select=id&limit=1"
+            val url = "${baseUrl()}/rest/v1/categories?select=id&limit=1"
             val req = baseHeaders(Request.Builder().url(url).get()).build()
             httpClient.newCall(req).execute().use { resp ->
                 val latency = System.currentTimeMillis() - start
                 val body = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
-                    PingResult(true, resp.code, latency, "Connected (${latency}ms)")
+                    PingResult(true, resp.code, latency, "متصل بـ Supabase (${latency}ms)")
                 } else {
-                    PingResult(false, resp.code, latency, parseError(body, resp.code))
+                    val failure = buildHttpFailure(resp.code, body)
+                    PingResult(
+                        ok = false,
+                        httpCode = resp.code,
+                        latencyMs = latency,
+                        message = failure.localizedMessageAr,
+                        isMissingKey = failure.rawMessage.lowercase().contains("api key")
+                    )
                 }
             }
         } catch (t: Throwable) {
-            PingResult(false, 0, System.currentTimeMillis() - start, t.message ?: "Network error")
+            PingResult(
+                ok = false,
+                httpCode = 0,
+                latencyMs = System.currentTimeMillis() - start,
+                message = SupabaseErrorTranslator.translateNetworkError(t)
+            )
         }
     }
 
+    /**
+     * Direct Supabase Auth email/password sign-in (POST /auth/v1/token?grant_type=password).
+     */
     suspend fun signIn(email: String, password: String): Result<AuthResultData> = withContext(Dispatchers.IO) {
         try {
             val payload = JSONObject()
                 .put("email", email.trim())
                 .put("password", password)
-            val url = "${SupabaseConfig.url}/auth/v1/token?grant_type=password"
+            val url = "${baseUrl()}/auth/v1/token?grant_type=password"
             val req = baseHeaders(
                 Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
             ).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                    return@withContext Result.failure(buildHttpFailure(resp.code, body))
                 }
                 val json = JSONObject(body)
-                val user = json.getJSONObject("user")
-                val meta = user.optJSONObject("user_metadata")
                 Result.success(
-                    AuthResultData(
+                    extractAuthUser(
+                        json = json,
                         accessToken = json.getString("access_token"),
                         refreshToken = json.optString("refresh_token"),
-                        userId = user.getString("id"),
-                        email = user.optString("email", email.trim()),
-                        displayName = meta?.optString("display_name").orEmpty().ifBlank {
-                            user.optString("email", "").substringBefore("@")
-                        }
+                        fallbackEmail = email.trim()
                     )
                 )
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
@@ -137,94 +277,104 @@ class SupabaseClient {
                 if (!rawNonce.isNullOrBlank()) {
                     payload.put("nonce", rawNonce)
                 }
-                val url = "${SupabaseConfig.url}/auth/v1/token?grant_type=id_token"
+                val url = "${baseUrl()}/auth/v1/token?grant_type=id_token"
                 val req = baseHeaders(
                     Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                        return@withContext Result.failure(buildHttpFailure(resp.code, body))
                     }
                     val json = JSONObject(body)
-                    val user = json.getJSONObject("user")
-                    val meta = user.optJSONObject("user_metadata")
-                    val email = user.optString("email")
-                    val displayName = meta?.optString("full_name")
-                        ?.ifBlank { meta.optString("name") }
-                        ?.ifBlank { meta.optString("display_name") }
-                        .orEmpty()
-                        .ifBlank { email.substringBefore("@") }
                     Result.success(
-                        AuthResultData(
+                        extractAuthUser(
+                            json = json,
                             accessToken = json.getString("access_token"),
-                            refreshToken = json.optString("refresh_token"),
-                            userId = user.getString("id"),
-                            email = email,
-                            displayName = displayName
+                            refreshToken = json.optString("refresh_token")
                         )
                     )
                 }
             } catch (t: Throwable) {
-                Result.failure(t)
+                Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
             }
         }
+
+    suspend fun refreshSession(refreshToken: String): Result<AuthResultData> = withContext(Dispatchers.IO) {
+        if (refreshToken.isBlank()) {
+            return@withContext Result.failure(SupabaseHttpException(401, "Missing refresh token", "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."))
+        }
+        try {
+            val payload = JSONObject().put("refresh_token", refreshToken)
+            val url = "${baseUrl()}/auth/v1/token?grant_type=refresh_token"
+            val req = baseHeaders(
+                Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(buildHttpFailure(resp.code, body))
+                }
+                val json = JSONObject(body)
+                Result.success(
+                    extractAuthUser(
+                        json = json,
+                        accessToken = json.getString("access_token"),
+                        refreshToken = json.optString("refresh_token", refreshToken)
+                    )
+                )
+            }
+        } catch (t: Throwable) {
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
+        }
+    }
 
     suspend fun getUserFromAccessToken(accessToken: String, refreshToken: String = ""): Result<AuthResultData> =
         withContext(Dispatchers.IO) {
             try {
                 val req = baseHeaders(
-                    Request.Builder().url("${SupabaseConfig.url}/auth/v1/user").get(),
+                    Request.Builder().url("${baseUrl()}/auth/v1/user").get(),
                     bearerToken = accessToken
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                        return@withContext Result.failure(buildHttpFailure(resp.code, body))
                     }
                     val user = JSONObject(body)
-                    val meta = user.optJSONObject("user_metadata")
-                    val email = user.optString("email")
-                    val displayName = meta?.optString("full_name")
-                        ?.ifBlank { meta.optString("name") }
-                        ?.ifBlank { meta.optString("display_name") }
-                        .orEmpty()
-                        .ifBlank { email.substringBefore("@") }
-                    Result.success(
-                        AuthResultData(
-                            accessToken = accessToken,
-                            refreshToken = refreshToken,
-                            userId = user.getString("id"),
-                            email = email,
-                            displayName = displayName
-                        )
-                    )
+                    Result.success(extractAuthUser(user, accessToken, refreshToken))
                 }
             } catch (t: Throwable) {
-                Result.failure(t)
+                Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
             }
         }
 
     /**
-     * Ensures a row exists in public.profiles for the authenticated user (defense-in-depth alongside DB trigger).
+     * Ensures a row exists in public.profiles for the authenticated user without creating duplicates.
+     * Falls back cleanly if the remote table doesn't yet have an `email` column.
+     * Callers treat failures as non-fatal so successful Auth sessions are never canceled by DB hiccups.
      */
     suspend fun ensureProfileRow(
         accessToken: String,
         userId: String,
-        displayName: String,
+        email: String = "",
+        displayName: String = "",
         avatarUrl: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
+        suspend fun sendInsert(includeEmail: Boolean): Result<Unit> {
             val payload = JSONObject()
                 .put("id", userId)
-                .put("display_name", displayName.trim())
+                .put("display_name", displayName.trim().ifBlank { email.substringBefore("@") })
+            if (includeEmail && email.isNotBlank()) {
+                payload.put("email", email.trim())
+            }
             if (avatarUrl.isNotBlank()) {
                 payload.put("avatar_url", avatarUrl.trim())
             }
-            val url = "${SupabaseConfig.url}/rest/v1/profiles".toHttpUrlOrNull()
+            val url = "${baseUrl()}/rest/v1/profiles".toHttpUrlOrNull()
                 ?.newBuilder()
                 ?.addQueryParameter("on_conflict", "id")
-                ?.build() ?: return@withContext Result.failure(IllegalArgumentException("Invalid profiles URL"))
+                ?.build() ?: return Result.failure(IllegalArgumentException("Invalid profiles URL"))
             val req = baseHeaders(
                 Request.Builder()
                     .url(url)
@@ -232,15 +382,29 @@ class SupabaseClient {
                     .header("Prefer", "resolution=ignore-duplicates"),
                 bearerToken = accessToken
             ).build()
-            httpClient.newCall(req).execute().use { resp ->
+            return httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                    Result.failure(buildHttpFailure(resp.code, body))
+                } else {
+                    Result.success(Unit)
                 }
-                Result.success(Unit)
+            }
+        }
+
+        try {
+            val firstAttempt = sendInsert(includeEmail = email.isNotBlank())
+            val err = firstAttempt.exceptionOrNull()
+            if (err is SupabaseHttpException &&
+                err.httpCode == 400 &&
+                err.rawMessage.lowercase().contains("email")
+            ) {
+                sendInsert(includeEmail = false)
+            } else {
+                firstAttempt
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
@@ -251,35 +415,34 @@ class SupabaseClient {
                     .put("email", email.trim())
                     .put("password", password)
                     .put("data", JSONObject().put("display_name", displayName.trim()))
-                val url = "${SupabaseConfig.url}/auth/v1/signup"
+                val url = "${baseUrl()}/auth/v1/signup"
                 val req = baseHeaders(
                     Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                        return@withContext Result.failure(buildHttpFailure(resp.code, body))
                     }
                     val json = JSONObject(body)
                     val accessToken = json.optString("access_token")
                     if (accessToken.isBlank()) {
                         return@withContext Result.success(null)
                     }
-                    val user = json.getJSONObject("user")
+                    val parsed = extractAuthUser(
+                        json = json,
+                        accessToken = accessToken,
+                        refreshToken = json.optString("refresh_token"),
+                        fallbackEmail = email.trim()
+                    )
                     Result.success(
-                        AuthResultData(
-                            accessToken = accessToken,
-                            refreshToken = json.optString("refresh_token"),
-                            userId = user.getString("id"),
-                            email = user.optString("email", email.trim()),
-                            displayName = displayName.trim().ifBlank {
-                                email.trim().substringBefore("@")
-                            }
+                        parsed.copy(
+                            displayName = displayName.trim().ifBlank { parsed.displayName }
                         )
                     )
                 }
             } catch (t: Throwable) {
-                Result.failure(t)
+                Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
             }
         }
 
@@ -288,27 +451,27 @@ class SupabaseClient {
             val payload = JSONObject().put("email", email.trim())
             val req = baseHeaders(
                 Request.Builder()
-                    .url("${SupabaseConfig.url}/auth/v1/recover")
+                    .url("${baseUrl()}/auth/v1/recover")
                     .post(payload.toString().toRequestBody(jsonMedia))
             ).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                    return@withContext Result.failure(buildHttpFailure(resp.code, body))
                 }
                 Result.success(Unit)
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
     suspend fun signOut(accessToken: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured || accessToken.isBlank()) return@withContext Result.success(Unit)
+        if (accessToken.isBlank()) return@withContext Result.success(Unit)
         try {
             val req = baseHeaders(
                 Request.Builder()
-                    .url("${SupabaseConfig.url}/auth/v1/logout")
+                    .url("${baseUrl()}/auth/v1/logout")
                     .post("{}".toRequestBody(jsonMedia)),
                 bearerToken = accessToken
             ).build()
@@ -323,9 +486,9 @@ class SupabaseClient {
      */
     suspend fun verifyServerAdminRole(accessToken: String, userId: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (!SupabaseConfig.isConfigured || accessToken.isBlank() || userId.isBlank()) return@withContext false
+            if (accessToken.isBlank() || userId.isBlank()) return@withContext false
             try {
-                val url = "${SupabaseConfig.url}/rest/v1/admin_roles".toHttpUrlOrNull()
+                val url = "${baseUrl()}/rest/v1/admin_roles".toHttpUrlOrNull()
                     ?.newBuilder()
                     ?.addQueryParameter("user_id", "eq.$userId")
                     ?.addQueryParameter("select", "role")
@@ -347,21 +510,21 @@ class SupabaseClient {
         queryParams: Map<String, String> = emptyMap(),
         bearerToken: String? = null
     ): Result<JSONArray> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        if (!hasValidKey()) {
+            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
         }
         try {
-            val builder = "${SupabaseConfig.url}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
+            val builder = "${baseUrl()}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid table URL"))
             queryParams.forEach { (k, v) -> builder.addQueryParameter(k, v) }
             val req = baseHeaders(Request.Builder().url(builder.build()).get(), bearerToken).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
                 Result.success(JSONArray(body.ifBlank { "[]" }))
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
@@ -371,11 +534,11 @@ class SupabaseClient {
         bearerToken: String?,
         onConflict: String? = null
     ): Result<JSONArray> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        if (!hasValidKey()) {
+            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
         }
         try {
-            val builder = "${SupabaseConfig.url}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
+            val builder = "${baseUrl()}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid table URL"))
             if (!onConflict.isNullOrBlank()) {
                 builder.addQueryParameter("on_conflict", onConflict)
@@ -389,11 +552,11 @@ class SupabaseClient {
             ).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
                 Result.success(JSONArray(body.ifBlank { "[]" }))
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
@@ -402,21 +565,21 @@ class SupabaseClient {
         filters: Map<String, String>,
         bearerToken: String?
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        if (!hasValidKey()) {
+            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
         }
         try {
-            val builder = "${SupabaseConfig.url}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
+            val builder = "${baseUrl()}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid table URL"))
             filters.forEach { (k, v) -> builder.addQueryParameter(k, v) }
             val req = baseHeaders(Request.Builder().url(builder.build()).delete(), bearerToken).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
                 Result.success(Unit)
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 
@@ -431,36 +594,36 @@ class SupabaseClient {
         uri: Uri,
         bearerToken: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        if (!hasValidKey()) {
+            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
         }
         val allowedMimes = setOf("image/jpeg", "image/png", "image/webp")
         val mimeType = context.contentResolver.getType(uri)?.lowercase().orEmpty()
         if (mimeType !in allowedMimes) {
-            return@withContext Result.failure(IllegalArgumentException("Only JPEG, PNG, and WebP images are allowed"))
+            return@withContext Result.failure(IllegalArgumentException("يُسمح فقط بصور JPEG وPNG وWebP."))
         }
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return@withContext Result.failure(IllegalStateException("Could not read selected image"))
+            ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة الصورة المختارة."))
         if (bytes.size > 10 * 1024 * 1024) {
-            return@withContext Result.failure(IllegalArgumentException("Image exceeds 10MB limit"))
+            return@withContext Result.failure(IllegalArgumentException("حجم الصورة يتجاوز الحد الأقصى (10MB)."))
         }
         try {
             val safePath = objectPath.replace("..", "").trimStart('/')
-            val url = "${SupabaseConfig.url}/storage/v1/object/$bucket/$safePath"
+            val url = "${baseUrl()}/storage/v1/object/$bucket/$safePath"
             val req = Request.Builder()
                 .url(url)
-                .header("apikey", SupabaseConfig.anonKey)
+                .header("apikey", currentApiKey())
                 .header("Authorization", "Bearer $bearerToken")
                 .header("x-upsert", "true")
                 .post(bytes.toRequestBody(mimeType.toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
-                Result.success("${SupabaseConfig.url}/storage/v1/object/public/$bucket/$safePath")
+                if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
+                Result.success("${baseUrl()}/storage/v1/object/public/$bucket/$safePath")
             }
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
         }
     }
 }

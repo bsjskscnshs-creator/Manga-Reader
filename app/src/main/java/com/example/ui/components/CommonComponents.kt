@@ -96,7 +96,7 @@ fun ConnectionStatusPill(
             StatusAmber.copy(alpha = 0.14f),
             StatusAmber,
             Icons.Rounded.CloudOff,
-            strings.supabaseNotConfigured
+            if (syncState.isMissingKey) strings.supabaseNotConfigured else strings.retryConnection
         )
         SyncState.Idle -> Quad(
             ElevatedObsidian,

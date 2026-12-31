@@ -174,6 +174,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val isSessionLoaded by viewModel.isSessionLoaded.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
 
     val isDeveloperAuthorized = session.isDeveloperAuthorized
@@ -368,9 +370,12 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                         composable(Routes.PROFILE) {
                             ProfileScreen(
                                 session = session,
+                                isSessionLoaded = isSessionLoaded,
                                 syncState = syncState,
                                 readerSettings = readerSettings,
                                 isBusy = isBusy,
+                                authError = authError,
+                                onClearAuthError = viewModel::clearAuthError,
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
                                 onGoogleSignIn = viewModel::signInWithGoogle,

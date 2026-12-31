@@ -37,6 +37,7 @@ data class StoredSession(
     val userId: String = "",
     val email: String = "",
     val displayName: String = "",
+    val avatarUrl: String = "",
     val isAdminVerified: Boolean = false
 ) {
     val isSignedIn: Boolean get() = accessToken.isNotBlank() && userId.isNotBlank()
@@ -58,6 +59,7 @@ class PreferencesManager(private val context: Context) {
         val USER_ID = stringPreferencesKey("sb_user_id")
         val USER_EMAIL = stringPreferencesKey("sb_user_email")
         val DISPLAY_NAME = stringPreferencesKey("sb_display_name")
+        val AVATAR_URL = stringPreferencesKey("sb_avatar_url")
         val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
     }
 
@@ -81,6 +83,7 @@ class PreferencesManager(private val context: Context) {
             userId = prefs[Keys.USER_ID].orEmpty(),
             email = prefs[Keys.USER_EMAIL].orEmpty(),
             displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
+            avatarUrl = prefs[Keys.AVATAR_URL].orEmpty(),
             isAdminVerified = prefs[Keys.IS_ADMIN] ?: false
         )
     }
@@ -114,6 +117,7 @@ class PreferencesManager(private val context: Context) {
             prefs[Keys.USER_ID] = session.userId
             prefs[Keys.USER_EMAIL] = session.email
             prefs[Keys.DISPLAY_NAME] = session.displayName
+            prefs[Keys.AVATAR_URL] = session.avatarUrl
             prefs[Keys.IS_ADMIN] = session.isAdminVerified
         }
     }
@@ -129,6 +133,7 @@ class PreferencesManager(private val context: Context) {
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.USER_EMAIL)
             prefs.remove(Keys.DISPLAY_NAME)
+            prefs.remove(Keys.AVATAR_URL)
             prefs.remove(Keys.IS_ADMIN)
         }
     }

@@ -32,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,9 +82,12 @@ import com.example.ui.theme.StatusEmerald
 @Composable
 fun ProfileScreen(
     session: StoredSession,
+    isSessionLoaded: Boolean,
     syncState: SyncState,
     readerSettings: ReaderSettings,
     isBusy: Boolean,
+    authError: String?,
+    onClearAuthError: () -> Unit,
     onRetrySync: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onGoogleSignIn: (Activity) -> Unit,
@@ -145,7 +149,7 @@ fun ProfileScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AsyncImage(
-                        model = selectedAvatarUri ?: R.drawable.img_avatar_default,
+                        model = selectedAvatarUri ?: session.avatarUrl.ifBlank { R.drawable.img_avatar_default },
                         contentDescription = stringResource(R.string.cd_user_avatar),
                         placeholder = previewAvatar,
                         error = previewAvatar,
@@ -155,7 +159,15 @@ fun ProfileScreen(
                             .clip(CircleShape)
                     )
 
-                    if (session.isSignedIn) {
+                    if (!isSessionLoaded) {
+                        CircularProgressIndicator(
+                            color = ElectricViolet,
+                            modifier = Modifier
+                                .padding(vertical = 20.dp)
+                                .size(32.dp)
+                                .testTag("session_restore_loading")
+                        )
+                    } else if (session.isSignedIn) {
                         Text(session.displayName.ifBlank { session.email }, style = MaterialTheme.typography.titleLarge)
                         Text(session.email, style = MaterialTheme.typography.bodyMedium, color = AuroraCyan)
 
@@ -201,7 +213,7 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            onClick = { onUpdateProfile(displayName, bio, selectedAvatarUri, "") },
+                            onClick = { onUpdateProfile(displayName, bio, selectedAvatarUri, session.avatarUrl) },
                             enabled = !isBusy,
                             colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
                             modifier = Modifier.fillMaxWidth().testTag("save_profile_button")
@@ -228,8 +240,9 @@ fun ProfileScreen(
                         Button(
                             onClick = {
                                 formError = null
+                                onClearAuthError()
                                 if (activity == null) {
-                                    formError = "Unable to open Google Sign-In."
+                                    formError = "تعذر فتح شاشة تسجيل الدخول عبر Google."
                                 } else {
                                     onGoogleSignIn(activity)
                                 }
@@ -245,7 +258,15 @@ fun ProfileScreen(
                                 .height(50.dp)
                                 .testTag("google_sign_in_button")
                         ) {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = SapphireBlue)
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = SapphireBlue,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = SapphireBlue)
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(strings.signInWithGoogle, fontWeight = FontWeight.Bold)
                         }
@@ -271,22 +292,35 @@ fun ProfileScreen(
                         }
                         OutlinedTextField(
                             value = email,
-                            onValueChange = { email = it; formError = null },
+                            onValueChange = { email = it; formError = null; onClearAuthError() },
                             label = { Text(strings.email) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("auth_email_input")
                         )
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it; formError = null },
+                            onValueChange = { password = it; formError = null; onClearAuthError() },
                             label = { Text(strings.password) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("auth_password_input")
                         )
 
-                        formError?.let { err ->
-                            Text(err, style = MaterialTheme.typography.labelMedium, color = StatusCrimson)
+                        val displayedError = formError ?: authError
+                        displayedError?.let { err ->
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = StatusCrimson.copy(alpha = 0.12f)),
+                                border = BorderStroke(1.dp, StatusCrimson.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("auth_error_banner")
+                            ) {
+                                Text(
+                                    err,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StatusCrimson,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         }
 
                         // Validates format locally then sends directly to Supabase Auth
@@ -298,6 +332,7 @@ fun ProfileScreen(
                                     password.length < 6 -> formError = strings.shortPasswordError
                                     else -> {
                                         formError = null
+                                        onClearAuthError()
                                         if (isSignUpMode) {
                                             onSignUp(trimmedEmail, password, displayName, strings.confirmEmailHint)
                                         } else {
@@ -311,7 +346,15 @@ fun ProfileScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("auth_submit_button")
                         ) {
-                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp).testTag("auth_loading_indicator")
+                                )
+                            } else {
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isSignUpMode) strings.signUp else strings.signIn, fontWeight = FontWeight.Bold)
                         }

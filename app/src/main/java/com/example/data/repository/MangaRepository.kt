@@ -25,6 +25,8 @@ import com.example.data.local.SourceEntity
 import com.example.data.remote.AuthResultData
 import com.example.data.remote.PingResult
 import com.example.data.remote.SupabaseClient
+import com.example.data.remote.SupabaseErrorTranslator
+import com.example.data.remote.SupabaseHttpException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +46,7 @@ sealed interface SyncState {
     data object Idle : SyncState
     data object Syncing : SyncState
     data class Connected(val message: String, val latencyMs: Long = 0) : SyncState
-    data class Disconnected(val reason: String) : SyncState
+    data class Disconnected(val reason: String, val isMissingKey: Boolean = false) : SyncState
 }
 
 class MangaRepository(
@@ -116,21 +118,55 @@ class MangaRepository(
         _syncState.value = SyncState.Syncing
         val ping = supabase.checkHealth()
         if (!ping.ok) {
-            _syncState.value = SyncState.Disconnected(ping.message)
+            _syncState.value = SyncState.Disconnected(ping.message, isMissingKey = ping.isMissingKey)
             return ping
         }
         _syncState.value = SyncState.Connected(ping.message, ping.latencyMs)
         syncPublicCatalogFromSupabase()
-        val session = preferences.getSessionSnapshot()
-        if (session.isSignedIn) {
-            val isAdmin = supabase.verifyServerAdminRole(session.accessToken, session.userId)
-            preferences.updateAdminVerified(isAdmin)
-            syncUserDataFromSupabase(session)
-            if (isAdmin) {
-                syncAdminDataFromSupabase(session.accessToken)
-            }
+        val stored = preferences.getSessionSnapshot()
+        if (stored.isSignedIn) {
+            restoreAndRefreshSessionIfNeeded(stored)
         }
         return ping
+    }
+
+    /**
+     * Verifies a persisted session against Supabase Auth. If the access token expired (HTTP 401),
+     * refreshes it automatically using refresh_token; clears local session only if Supabase explicitly
+     * rejects the refresh token (never logs out users on transient network errors).
+     */
+    suspend fun restoreAndRefreshSessionIfNeeded(stored: StoredSession) {
+        val userCheck = supabase.getUserFromAccessToken(stored.accessToken, stored.refreshToken)
+        if (userCheck.isSuccess) {
+            val freshUser = userCheck.getOrThrow()
+            finalizeAuthSession(freshUser)
+            return
+        }
+        val err = userCheck.exceptionOrNull()
+        if (err is SupabaseHttpException && err.httpCode == 401) {
+            if (stored.refreshToken.isNotBlank()) {
+                val refreshed = supabase.refreshSession(stored.refreshToken)
+                if (refreshed.isSuccess) {
+                    finalizeAuthSession(refreshed.getOrThrow())
+                    return
+                }
+                val refreshErr = refreshed.exceptionOrNull()
+                if (refreshErr is SupabaseHttpException && refreshErr.httpCode in listOf(400, 401)) {
+                    preferences.clearSession()
+                    return
+                }
+            } else {
+                preferences.clearSession()
+                return
+            }
+        }
+        // Network error or temporary server issue — keep the stored session intact
+        val isAdmin = supabase.verifyServerAdminRole(stored.accessToken, stored.userId)
+        preferences.updateAdminVerified(isAdmin)
+        syncUserDataFromSupabase(stored)
+        if (isAdmin) {
+            syncAdminDataFromSupabase(stored.accessToken)
+        }
     }
 
     private suspend fun syncPublicCatalogFromSupabase() {
@@ -363,12 +399,7 @@ class MangaRepository(
     // AUTH
     // ------------------------------------------------------------------------
     private suspend fun finalizeAuthSession(auth: AuthResultData): StoredSession {
-        // Ensure public.profiles row exists even if DB trigger was delayed or skipped
-        supabase.ensureProfileRow(
-            accessToken = auth.accessToken,
-            userId = auth.userId,
-            displayName = auth.displayName
-        )
+        // Save session immediately so DB hiccups in public.profiles never cancel a successful login
         val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
         val session = StoredSession(
             accessToken = auth.accessToken,
@@ -376,12 +407,31 @@ class MangaRepository(
             userId = auth.userId,
             email = auth.email,
             displayName = auth.displayName,
+            avatarUrl = auth.avatarUrl,
             isAdminVerified = isAdmin
         )
         preferences.saveSession(session)
-        adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
-        syncUserDataFromSupabase(session)
-        if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
+        adminDao.upsertProfile(
+            ProfileEntity(
+                id = auth.userId,
+                displayName = auth.displayName,
+                avatarUrl = auth.avatarUrl
+            )
+        )
+        // Ensure public.profiles row exists without duplicates (non-fatal if DB rejects)
+        runCatching {
+            supabase.ensureProfileRow(
+                accessToken = auth.accessToken,
+                userId = auth.userId,
+                email = auth.email,
+                displayName = auth.displayName,
+                avatarUrl = auth.avatarUrl
+            )
+        }
+        runCatching { syncUserDataFromSupabase(session) }
+        if (isAdmin) {
+            runCatching { syncAdminDataFromSupabase(session.accessToken) }
+        }
         return session
     }
 
@@ -411,12 +461,18 @@ class MangaRepository(
         }
         val errDesc = params["error_description"] ?: params["error"]
         if (!errDesc.isNullOrBlank()) {
-            return Result.failure(Exception("Supabase OAuth: $errDesc"))
+            val localized = SupabaseErrorTranslator.translateHttpError(400, errDesc, params["error"].orEmpty())
+            return Result.failure(Exception(localized))
         }
         val accessToken = params["access_token"].orEmpty()
         val refreshToken = params["refresh_token"].orEmpty()
         if (accessToken.isBlank()) {
-            return Result.failure(Exception("OAuth callback missing access_token"))
+            val hint = if (!params["code"].isNullOrBlank()) {
+                "تم استلام رمز PKCE بدلاً من رمز الجلسة. فعّل Implicit Flow في Supabase أو أضف GOOGLE_WEB_CLIENT_ID لتسجيل الدخول الأصلي عبر Credential Manager."
+            } else {
+                "لم يكتمل تسجيل الدخول عبر Google (لم يُعثر على رمز الجلسة)."
+            }
+            return Result.failure(Exception(hint))
         }
         return supabase.getUserFromAccessToken(accessToken, refreshToken)
             .map { auth -> finalizeAuthSession(auth) }
@@ -466,7 +522,12 @@ class MangaRepository(
             ProfileEntity(id = uid, displayName = displayName.trim(), bio = bio.trim(), avatarUrl = avatarUrl)
         )
         if (session.isSignedIn) {
-            preferences.saveSession(session.copy(displayName = displayName.trim()))
+            preferences.saveSession(
+                session.copy(
+                    displayName = displayName.trim(),
+                    avatarUrl = avatarUrl.ifBlank { session.avatarUrl }
+                )
+            )
             supabase.upsertRow(
                 "profiles",
                 JSONObject()

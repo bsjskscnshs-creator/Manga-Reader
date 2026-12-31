@@ -11,6 +11,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    email TEXT,
     username TEXT UNIQUE,
     display_name TEXT NOT NULL DEFAULT '',
     avatar_url TEXT,
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Safe migration if public.profiles already exists without email column
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email TEXT;
 
 -- ----------------------------------------------------------------------------
 -- 2. ADMIN ROLES (Server-side RBAC — never trust client flags)
@@ -334,8 +338,21 @@ CREATE TRIGGER trg_sources_updated BEFORE UPDATE ON public.sources FOR EACH ROW 
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
-    INSERT INTO public.profiles (id, display_name)
-    VALUES (NEW.id, COALESCE(NEW.raw_user_meta_data->>'display_name', split_part(NEW.email, '@', 1)))
+    INSERT INTO public.profiles (id, email, display_name, avatar_url)
+    VALUES (
+        NEW.id,
+        NEW.email,
+        COALESCE(
+            NULLIF(NEW.raw_user_meta_data->>'full_name', ''),
+            NULLIF(NEW.raw_user_meta_data->>'name', ''),
+            NULLIF(NEW.raw_user_meta_data->>'display_name', ''),
+            split_part(COALESCE(NEW.email, ''), '@', 1)
+        ),
+        COALESCE(
+            NULLIF(NEW.raw_user_meta_data->>'avatar_url', ''),
+            NULLIF(NEW.raw_user_meta_data->>'picture', '')
+        )
+    )
     ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
 END;
@@ -380,8 +397,12 @@ ALTER TABLE public.import_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_content ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
 
--- Profiles
-CREATE POLICY "profiles_read_public" ON public.profiles FOR SELECT USING (true);
+-- Profiles (Users read, insert, and update ONLY their own profile; admins may read all)
+DROP POLICY IF EXISTS "profiles_read_public" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_read_own" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_update_own" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_insert_own" ON public.profiles;
+CREATE POLICY "profiles_read_own" ON public.profiles FOR SELECT USING (auth.uid() = id OR public.is_admin());
 CREATE POLICY "profiles_update_own" ON public.profiles FOR UPDATE USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
 CREATE POLICY "profiles_insert_own" ON public.profiles FOR INSERT WITH CHECK (auth.uid() = id);
 
