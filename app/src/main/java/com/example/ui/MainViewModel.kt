@@ -1,11 +1,13 @@
 package com.example.ui
 
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppLanguage
+import com.example.core.GoogleAuthConfig
 import com.example.core.GoogleSignInHelper
 import com.example.core.ReaderMode
 import com.example.core.ReaderSettings
@@ -298,12 +300,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch { repository.markAllNotificationsRead(currentUserId()) }
     }
 
-    // AUTH
-    fun signIn(email: String, password: String, missingConfigMsg: String) {
-        if (!SupabaseConfig.isConfigured) {
-            _uiMessage.value = missingConfigMsg
-            return
-        }
+    // AUTH — sends requests directly to Supabase and surfaces real HTTP error messages
+    fun signIn(email: String, password: String) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.signIn(email, password)
@@ -316,32 +314,47 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun signInWithGoogle(activity: Activity, missingConfigMsg: String) {
-        if (!SupabaseConfig.isConfigured) {
-            _uiMessage.value = missingConfigMsg
-            return
+    fun signInWithGoogle(activity: Activity) {
+        if (GoogleAuthConfig.isConfigured) {
+            viewModelScope.launch {
+                _isBusy.value = true
+                GoogleSignInHelper.requestGoogleIdToken(activity)
+                    .onSuccess { outcome ->
+                        repository.signInWithGoogle(outcome.idToken, outcome.rawNonce)
+                            .onSuccess {
+                                val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
+                                _uiMessage.value = "✓ ${it.email}$roleNote"
+                            }
+                            .onFailure { _uiMessage.value = it.message ?: "Supabase Google login failed" }
+                    }
+                    .onFailure { _uiMessage.value = it.message ?: "Google Sign-In failed" }
+                _isBusy.value = false
+            }
+        } else {
+            // Optional GOOGLE_WEB_CLIENT_ID not set — launch Supabase Google OAuth browser flow with deep-link callback
+            try {
+                val oauthIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SupabaseConfig.buildGoogleOAuthUrl()))
+                activity.startActivity(oauthIntent)
+            } catch (t: Throwable) {
+                _uiMessage.value = t.message ?: "Unable to open Google OAuth browser"
+            }
         }
+    }
+
+    fun handleOAuthCallbackUri(uri: Uri) {
         viewModelScope.launch {
             _isBusy.value = true
-            GoogleSignInHelper.requestGoogleIdToken(activity)
-                .onSuccess { outcome ->
-                    repository.signInWithGoogle(outcome.idToken, outcome.rawNonce)
-                        .onSuccess {
-                            val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
-                            _uiMessage.value = "✓ ${it.email}$roleNote"
-                        }
-                        .onFailure { _uiMessage.value = it.message ?: "Supabase Google login failed" }
+            repository.handleOAuthCallback(uri)
+                .onSuccess {
+                    val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
+                    _uiMessage.value = "✓ ${it.email}$roleNote"
                 }
-                .onFailure { _uiMessage.value = it.message ?: "Google Sign-In failed" }
+                .onFailure { _uiMessage.value = it.message ?: "Google OAuth callback failed" }
             _isBusy.value = false
         }
     }
 
-    fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String, missingConfigMsg: String) {
-        if (!SupabaseConfig.isConfigured) {
-            _uiMessage.value = missingConfigMsg
-            return
-        }
+    fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.signUp(email, password, displayName)
@@ -353,11 +366,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun resetPassword(email: String, sentMsg: String, missingConfigMsg: String) {
-        if (!SupabaseConfig.isConfigured) {
-            _uiMessage.value = missingConfigMsg
-            return
-        }
+    fun resetPassword(email: String, sentMsg: String) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.resetPassword(email)

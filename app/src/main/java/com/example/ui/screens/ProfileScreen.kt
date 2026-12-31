@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -62,13 +61,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.AppLanguage
-import com.example.core.GoogleAuthConfig
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
 import com.example.core.ReaderMode
 import com.example.core.ReaderSettings
 import com.example.core.StoredSession
-import com.example.core.SupabaseConfig
 import com.example.data.repository.SyncState
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.StatusBadge
@@ -78,7 +75,6 @@ import com.example.ui.theme.ElevatedObsidian
 import com.example.ui.theme.HairlineSlate
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SapphireBlue
-import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
 
@@ -89,10 +85,10 @@ fun ProfileScreen(
     readerSettings: ReaderSettings,
     isBusy: Boolean,
     onRetrySync: () -> Unit,
-    onSignIn: (String, String, String) -> Unit,
-    onGoogleSignIn: (Activity, String) -> Unit,
-    onSignUp: (String, String, String, String, String) -> Unit,
-    onResetPassword: (String, String, String) -> Unit,
+    onSignIn: (String, String) -> Unit,
+    onGoogleSignIn: (Activity) -> Unit,
+    onSignUp: (String, String, String, String) -> Unit,
+    onResetPassword: (String, String) -> Unit,
     onSignOut: () -> Unit,
     onUpdateProfile: (String, String, Uri?, String) -> Unit,
     onOpenDeveloperConsole: () -> Unit,
@@ -228,44 +224,14 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        // Clear inline config warning if Supabase key or Google Client ID missing
-                        if (!SupabaseConfig.isConfigured || !GoogleAuthConfig.isConfigured) {
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = StatusAmber.copy(alpha = 0.10f)),
-                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.40f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = StatusAmber, modifier = Modifier.size(18.dp))
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (!SupabaseConfig.isConfigured) {
-                                            Text(strings.missingSupabaseConfigError, style = MaterialTheme.typography.labelSmall, color = StatusAmber)
-                                        }
-                                        if (!GoogleAuthConfig.isConfigured) {
-                                            Text(strings.missingGoogleClientIdError, style = MaterialTheme.typography.labelSmall, color = StatusAmber)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Native Google Sign-In button (Android Credential Manager Gmail Picker)
+                        // Google Sign-In button (Credential Manager when configured, else Supabase OAuth browser flow)
                         Button(
                             onClick = {
                                 formError = null
                                 if (activity == null) {
-                                    formError = "Unable to open account picker."
-                                } else if (!SupabaseConfig.isConfigured) {
-                                    formError = strings.missingSupabaseConfigError
-                                } else if (!GoogleAuthConfig.isConfigured) {
-                                    formError = strings.missingGoogleClientIdError
+                                    formError = "Unable to open Google Sign-In."
                                 } else {
-                                    onGoogleSignIn(activity, strings.missingSupabaseConfigError)
+                                    onGoogleSignIn(activity)
                                 }
                             },
                             enabled = !isBusy,
@@ -323,20 +289,19 @@ fun ProfileScreen(
                             Text(err, style = MaterialTheme.typography.labelMedium, color = StatusCrimson)
                         }
 
-                        // Always clickable (when not busy) so user gets clear validation or setup guidance
+                        // Validates format locally then sends directly to Supabase Auth
                         Button(
                             onClick = {
                                 val trimmedEmail = email.trim()
                                 when {
-                                    !SupabaseConfig.isConfigured -> formError = strings.missingSupabaseConfigError
                                     !trimmedEmail.contains("@") || !trimmedEmail.contains(".") -> formError = strings.invalidEmailError
                                     password.length < 6 -> formError = strings.shortPasswordError
                                     else -> {
                                         formError = null
                                         if (isSignUpMode) {
-                                            onSignUp(trimmedEmail, password, displayName, strings.confirmEmailHint, strings.missingSupabaseConfigError)
+                                            onSignUp(trimmedEmail, password, displayName, strings.confirmEmailHint)
                                         } else {
-                                            onSignIn(trimmedEmail, password, strings.missingSupabaseConfigError)
+                                            onSignIn(trimmedEmail, password)
                                         }
                                     }
                                 }
@@ -359,11 +324,10 @@ fun ProfileScreen(
                                 onClick = {
                                     val trimmedEmail = email.trim()
                                     when {
-                                        !SupabaseConfig.isConfigured -> formError = strings.missingSupabaseConfigError
                                         !trimmedEmail.contains("@") -> formError = strings.invalidEmailError
                                         else -> {
                                             formError = null
-                                            onResetPassword(trimmedEmail, strings.resetSent, strings.missingSupabaseConfigError)
+                                            onResetPassword(trimmedEmail, strings.resetSent)
                                         }
                                     }
                                 },

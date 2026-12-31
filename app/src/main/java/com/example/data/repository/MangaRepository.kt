@@ -22,6 +22,7 @@ import com.example.data.local.RatingEntity
 import com.example.data.local.ReadingHistoryEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.SourceEntity
+import com.example.data.remote.AuthResultData
 import com.example.data.remote.PingResult
 import com.example.data.remote.SupabaseClient
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -58,10 +60,7 @@ class MangaRepository(
     private val activityDao = db.userActivityDao()
     private val adminDao = db.adminPipelineDao()
 
-    private val _syncState = MutableStateFlow<SyncState>(
-        if (SupabaseConfig.isConfigured) SyncState.Idle
-        else SyncState.Disconnected("SUPABASE_ANON_KEY not set")
-    )
+    private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
     val approvedManga: Flow<List<MangaEntity>> = mangaDao.observeApprovedManga()
@@ -363,61 +362,71 @@ class MangaRepository(
     // ------------------------------------------------------------------------
     // AUTH
     // ------------------------------------------------------------------------
+    private suspend fun finalizeAuthSession(auth: AuthResultData): StoredSession {
+        // Ensure public.profiles row exists even if DB trigger was delayed or skipped
+        supabase.ensureProfileRow(
+            accessToken = auth.accessToken,
+            userId = auth.userId,
+            displayName = auth.displayName
+        )
+        val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
+        val session = StoredSession(
+            accessToken = auth.accessToken,
+            refreshToken = auth.refreshToken,
+            userId = auth.userId,
+            email = auth.email,
+            displayName = auth.displayName,
+            isAdminVerified = isAdmin
+        )
+        preferences.saveSession(session)
+        adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
+        syncUserDataFromSupabase(session)
+        if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
+        return session
+    }
+
     suspend fun signIn(email: String, password: String): Result<StoredSession> {
         val result = supabase.signIn(email, password)
-        return result.map { auth ->
-            val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
-            val session = StoredSession(
-                accessToken = auth.accessToken,
-                refreshToken = auth.refreshToken,
-                userId = auth.userId,
-                email = auth.email,
-                displayName = auth.displayName,
-                isAdminVerified = isAdmin
-            )
-            preferences.saveSession(session)
-            adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
-            syncUserDataFromSupabase(session)
-            if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
-            session
-        }
+        return result.map { auth -> finalizeAuthSession(auth) }
     }
 
     suspend fun signInWithGoogle(idToken: String, rawNonce: String): Result<StoredSession> {
         val result = supabase.signInWithGoogleIdToken(idToken, rawNonce)
-        return result.map { auth ->
-            val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
-            val session = StoredSession(
-                accessToken = auth.accessToken,
-                refreshToken = auth.refreshToken,
-                userId = auth.userId,
-                email = auth.email,
-                displayName = auth.displayName,
-                isAdminVerified = isAdmin
-            )
-            preferences.saveSession(session)
-            adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
-            syncUserDataFromSupabase(session)
-            if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
-            session
+        return result.map { auth -> finalizeAuthSession(auth) }
+    }
+
+    suspend fun handleOAuthCallback(uri: Uri): Result<StoredSession> {
+        val params = linkedMapOf<String, String>()
+        listOfNotNull(uri.encodedQuery, uri.encodedFragment).forEach { part ->
+            part.split("&").forEach { pair ->
+                if (pair.isNotBlank()) {
+                    val idx = pair.indexOf('=')
+                    if (idx > 0) {
+                        val k = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8.name())
+                        val v = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8.name())
+                        params[k] = v
+                    }
+                }
+            }
         }
+        val errDesc = params["error_description"] ?: params["error"]
+        if (!errDesc.isNullOrBlank()) {
+            return Result.failure(Exception("Supabase OAuth: $errDesc"))
+        }
+        val accessToken = params["access_token"].orEmpty()
+        val refreshToken = params["refresh_token"].orEmpty()
+        if (accessToken.isBlank()) {
+            return Result.failure(Exception("OAuth callback missing access_token"))
+        }
+        return supabase.getUserFromAccessToken(accessToken, refreshToken)
+            .map { auth -> finalizeAuthSession(auth) }
     }
 
     suspend fun signUp(email: String, password: String, displayName: String): Result<Boolean> {
         val result = supabase.signUp(email, password, displayName)
         return result.map { auth ->
             if (auth != null) {
-                val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
-                val session = StoredSession(
-                    accessToken = auth.accessToken,
-                    refreshToken = auth.refreshToken,
-                    userId = auth.userId,
-                    email = auth.email,
-                    displayName = auth.displayName,
-                    isAdminVerified = isAdmin
-                )
-                preferences.saveSession(session)
-                adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
+                finalizeAuthSession(auth)
                 true // signed in immediately
             } else {
                 false // requires email verification

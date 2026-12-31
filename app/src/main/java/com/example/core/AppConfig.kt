@@ -10,7 +10,13 @@ object AppConstants {
 }
 
 object SupabaseConfig {
-    val url: String = BuildConfig.SUPABASE_URL.trimEnd('/')
+    const val OAUTH_SCHEME = "mymanga"
+    const val OAUTH_HOST = "auth-callback"
+    const val OAUTH_REDIRECT_URI = "mymanga://auth-callback"
+
+    val url: String = BuildConfig.SUPABASE_URL.trim().trimEnd('/').ifBlank {
+        "https://ijgotsdyqtmijmikniif.supabase.co"
+    }
     val anonKey: String
         get() = try {
             BuildConfig.SUPABASE_ANON_KEY.trim()
@@ -18,11 +24,24 @@ object SupabaseConfig {
             ""
         }
 
+    val isPublishableKey: Boolean
+        get() = anonKey.startsWith("sb_publishable_")
+
     val isConfigured: Boolean
         get() = url.startsWith("https://") &&
             anonKey.isNotBlank() &&
             !anonKey.startsWith("MY_") &&
-            anonKey.length > 20
+            anonKey != "null" &&
+            (isPublishableKey || anonKey.length >= 20)
+
+    fun buildGoogleOAuthUrl(): String {
+        val parsed = "$url/auth/v1/authorize".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("provider", "google")
+            ?.addQueryParameter("redirect_to", OAUTH_REDIRECT_URI)
+            ?.build()
+        return parsed?.toString()
+            ?: "$url/auth/v1/authorize?provider=google&redirect_to=mymanga%3A%2F%2Fauth-callback"
+    }
 }
 
 object GoogleAuthConfig {
@@ -36,6 +55,7 @@ object GoogleAuthConfig {
     val isConfigured: Boolean
         get() = webClientId.isNotBlank() &&
             !webClientId.startsWith("MY_") &&
+            webClientId != "null" &&
             webClientId.endsWith(".apps.googleusercontent.com")
 }
 

@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -41,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,6 +59,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.core.LocalAppStrings
+import com.example.core.SupabaseConfig
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.HomeScreen
@@ -95,19 +99,44 @@ private data class NavTabItem(
 )
 
 class MainActivity : ComponentActivity() {
+    private val pendingOAuthUri = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureOAuthIntent(intent)
         val app = application as MyMangaApp
         setContent {
             val viewModel: MainViewModel = viewModel(
                 factory = MainViewModel.Factory(app.container.repository)
             )
             val language by viewModel.language.collectAsStateWithLifecycle()
+            val oauthUri by pendingOAuthUri
+
+            LaunchedEffect(oauthUri) {
+                val uri = oauthUri
+                if (uri != null) {
+                    viewModel.handleOAuthCallbackUri(uri)
+                    pendingOAuthUri.value = null
+                }
+            }
 
             MyMangaTheme(language = language) {
                 MyMangaAppRoot(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOAuthIntent(intent)
+    }
+
+    private fun captureOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == SupabaseConfig.OAUTH_SCHEME && data.host == SupabaseConfig.OAUTH_HOST) {
+            pendingOAuthUri.value = data
         }
     }
 }

@@ -40,12 +40,16 @@ class SupabaseClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private fun baseHeaders(requestBuilder: Request.Builder, bearerToken: String? = null): Request.Builder {
-        requestBuilder.header("apikey", SupabaseConfig.anonKey)
+        val key = SupabaseConfig.anonKey
+        if (key.isNotBlank() && !key.startsWith("MY_") && key != "null") {
+            requestBuilder.header("apikey", key)
+        }
         requestBuilder.header("Content-Type", "application/json")
         if (!bearerToken.isNullOrBlank()) {
             requestBuilder.header("Authorization", "Bearer $bearerToken")
-        } else if (SupabaseConfig.anonKey.isNotBlank()) {
-            requestBuilder.header("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+        } else if (key.startsWith("eyJ")) {
+            // Only send anon key as Bearer token when it is a legacy JWT; sb_publishable_ keys use apikey only.
+            requestBuilder.header("Authorization", "Bearer $key")
         }
         return requestBuilder
     }
@@ -91,9 +95,6 @@ class SupabaseClient {
     }
 
     suspend fun signIn(email: String, password: String): Result<AuthResultData> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY is not configured"))
-        }
         try {
             val payload = JSONObject()
                 .put("email", email.trim())
@@ -104,7 +105,9 @@ class SupabaseClient {
             ).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                }
                 val json = JSONObject(body)
                 val user = json.getJSONObject("user")
                 val meta = user.optJSONObject("user_metadata")
@@ -127,11 +130,6 @@ class SupabaseClient {
 
     suspend fun signInWithGoogleIdToken(idToken: String, rawNonce: String? = null): Result<AuthResultData> =
         withContext(Dispatchers.IO) {
-            if (!SupabaseConfig.isConfigured) {
-                return@withContext Result.failure(
-                    IllegalStateException("Supabase غير مهيأ: أضف SUPABASE_ANON_KEY في لوحة Secrets.")
-                )
-            }
             try {
                 val payload = JSONObject()
                     .put("provider", "google")
@@ -146,7 +144,7 @@ class SupabaseClient {
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
                     }
                     val json = JSONObject(body)
                     val user = json.getJSONObject("user")
@@ -172,11 +170,82 @@ class SupabaseClient {
             }
         }
 
+    suspend fun getUserFromAccessToken(accessToken: String, refreshToken: String = ""): Result<AuthResultData> =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = baseHeaders(
+                    Request.Builder().url("${SupabaseConfig.url}/auth/v1/user").get(),
+                    bearerToken = accessToken
+                ).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                    }
+                    val user = JSONObject(body)
+                    val meta = user.optJSONObject("user_metadata")
+                    val email = user.optString("email")
+                    val displayName = meta?.optString("full_name")
+                        ?.ifBlank { meta.optString("name") }
+                        ?.ifBlank { meta.optString("display_name") }
+                        .orEmpty()
+                        .ifBlank { email.substringBefore("@") }
+                    Result.success(
+                        AuthResultData(
+                            accessToken = accessToken,
+                            refreshToken = refreshToken,
+                            userId = user.getString("id"),
+                            email = email,
+                            displayName = displayName
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+
+    /**
+     * Ensures a row exists in public.profiles for the authenticated user (defense-in-depth alongside DB trigger).
+     */
+    suspend fun ensureProfileRow(
+        accessToken: String,
+        userId: String,
+        displayName: String,
+        avatarUrl: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONObject()
+                .put("id", userId)
+                .put("display_name", displayName.trim())
+            if (avatarUrl.isNotBlank()) {
+                payload.put("avatar_url", avatarUrl.trim())
+            }
+            val url = "${SupabaseConfig.url}/rest/v1/profiles".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("on_conflict", "id")
+                ?.build() ?: return@withContext Result.failure(IllegalArgumentException("Invalid profiles URL"))
+            val req = baseHeaders(
+                Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .header("Prefer", "resolution=ignore-duplicates"),
+                bearerToken = accessToken
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                }
+                Result.success(Unit)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     suspend fun signUp(email: String, password: String, displayName: String): Result<AuthResultData?> =
         withContext(Dispatchers.IO) {
-            if (!SupabaseConfig.isConfigured) {
-                return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY is not configured"))
-            }
             try {
                 val payload = JSONObject()
                     .put("email", email.trim())
@@ -188,11 +257,12 @@ class SupabaseClient {
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                    }
                     val json = JSONObject(body)
                     val accessToken = json.optString("access_token")
                     if (accessToken.isBlank()) {
-                        // Email confirmation required by Supabase Auth settings
                         return@withContext Result.success(null)
                     }
                     val user = json.getJSONObject("user")
@@ -214,9 +284,6 @@ class SupabaseClient {
         }
 
     suspend fun resetPassword(email: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY is not configured"))
-        }
         try {
             val payload = JSONObject().put("email", email.trim())
             val req = baseHeaders(
@@ -226,7 +293,9 @@ class SupabaseClient {
             ).build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}: ${parseError(body, resp.code)}"))
+                }
                 Result.success(Unit)
             }
         } catch (t: Throwable) {

@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -7,6 +8,30 @@ plugins {
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
+
+val localEnvProps = Properties().apply {
+  val envFile = rootProject.file(".env")
+  if (envFile.exists()) {
+    envFile.inputStream().use { load(it) }
+  }
+}
+
+fun resolveConfigValue(name: String, fallback: String = ""): String {
+  val fromEnv = System.getenv(name)?.trim().orEmpty()
+  if (fromEnv.isNotEmpty() && !fromEnv.startsWith("MY_")) return fromEnv
+  val fromProp = (project.findProperty(name) as? String)?.trim().orEmpty()
+  if (fromProp.isNotEmpty() && !fromProp.startsWith("MY_")) return fromProp
+  val fromDotEnv = localEnvProps.getProperty(name)?.trim().orEmpty()
+  if (fromDotEnv.isNotEmpty() && !fromDotEnv.startsWith("MY_")) return fromDotEnv
+  return fallback
+}
+
+fun escapeBuildConfig(value: String): String =
+  value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val resolvedSupabaseUrl = resolveConfigValue("SUPABASE_URL", "https://ijgotsdyqtmijmikniif.supabase.co")
+val resolvedSupabaseAnonKey = resolveConfigValue("SUPABASE_ANON_KEY", "")
+val resolvedGoogleWebClientId = resolveConfigValue("GOOGLE_WEB_CLIENT_ID", "")
 
 android {
   namespace = "com.example"
@@ -19,7 +44,9 @@ android {
     versionCode = 1
     versionName = "1.0"
 
-    buildConfigField("String", "SUPABASE_URL", "\"https://ijgotsdyqtmijmikniif.supabase.co\"")
+    buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfig(resolvedSupabaseUrl)}\"")
+    buildConfigField("String", "SUPABASE_ANON_KEY", "\"${escapeBuildConfig(resolvedSupabaseAnonKey)}\"")
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${escapeBuildConfig(resolvedGoogleWebClientId)}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -78,6 +105,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_ANON_KEY")
+  ignoreList.add("GOOGLE_WEB_CLIENT_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
