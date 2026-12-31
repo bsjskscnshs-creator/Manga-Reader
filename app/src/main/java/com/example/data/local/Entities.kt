@@ -77,6 +77,7 @@ data class MangaEntity(
     val artist: String = "",
     val categoriesCsv: String = "",
     val status: String = "ongoing", // ongoing | completed | hiatus | cancelled
+    val contentType: String = "manga", // manga | novel
     val approvalStatus: String = "approved", // pending | approved | rejected | failed
     val isFeatured: Boolean = false,
     val ratingAvg: Float = 0f,
@@ -109,6 +110,7 @@ data class ChapterEntity(
     val chapterNumber: Double,
     val title: String = "",
     val language: String = "ar",
+    val bodyText: String = "",
     val pagesCount: Int = 0,
     val viewsCount: Long = 0L,
     val approvalStatus: String = "approved",
@@ -228,6 +230,7 @@ data class PendingContentEntity(
     val categoriesText: String = "",
     val licenseNote: String = "",
     val pageUrlsCsv: String = "", // newline-separated HTTPS URLs
+    val bodyText: String = "", // optional text content for novels
     val status: String = "pending", // pending | approved | rejected | failed
     val rejectionReason: String? = null,
     val publishedMangaId: String? = null,

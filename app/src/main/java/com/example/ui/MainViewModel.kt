@@ -1,13 +1,16 @@
 package com.example.ui
 
+import android.app.Activity
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppLanguage
+import com.example.core.GoogleSignInHelper
 import com.example.core.ReaderMode
 import com.example.core.ReaderSettings
 import com.example.core.StoredSession
+import com.example.core.SupabaseConfig
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterPageEntity
@@ -25,6 +28,7 @@ import com.example.data.local.SourceEntity
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class LibrarySort { LATEST, MOST_READ, TOP_RATED }
@@ -41,6 +46,7 @@ data class LibraryFilter(
     val query: String = "",
     val categorySlug: String? = null,
     val status: String? = null,
+    val contentType: String? = null, // null | manga | novel
     val sort: LibrarySort = LibrarySort.LATEST,
     val pageLimit: Int = 20
 )
@@ -131,6 +137,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             repository.ensureDefaultCategories()
             repository.checkSupabaseAndSync()
+            // Periodic background sync check every 15 minutes while app is alive
+            while (isActive) {
+                delay(15 * 60_000L)
+                repository.checkSupabaseAndSync()
+                repository.syncEnabledSources(respectSchedule = true)
+            }
         }
     }
 
@@ -142,12 +154,25 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         _uiMessage.value = msg
     }
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
     fun checkConnection() {
         viewModelScope.launch {
             _isBusy.value = true
             val ping = repository.checkSupabaseAndSync()
             _isBusy.value = false
             _uiMessage.value = ping.message
+        }
+    }
+
+    fun pullToRefreshSync(doneMessage: String) {
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            repository.checkSupabaseAndSync()
+            val queued = repository.syncEnabledSources(respectSchedule = false)
+            _isRefreshing.value = false
+            _uiMessage.value = if (queued > 0) "✓ $queued" else doneMessage
         }
     }
 
@@ -173,6 +198,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun selectStatusFilter(status: String?) {
         _libraryFilter.value = _libraryFilter.value.copy(status = status, pageLimit = 20)
+    }
+
+    fun selectContentTypeFilter(type: String?) {
+        _libraryFilter.value = _libraryFilter.value.copy(contentType = type, pageLimit = 20)
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -270,17 +299,49 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     // AUTH
-    fun signIn(email: String, password: String) {
+    fun signIn(email: String, password: String, missingConfigMsg: String) {
+        if (!SupabaseConfig.isConfigured) {
+            _uiMessage.value = missingConfigMsg
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             repository.signIn(email, password)
-                .onSuccess { _uiMessage.value = "✓ ${it.email}" }
+                .onSuccess {
+                    val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
+                    _uiMessage.value = "✓ ${it.email}$roleNote"
+                }
                 .onFailure { _uiMessage.value = it.message ?: "Sign-in failed" }
             _isBusy.value = false
         }
     }
 
-    fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String) {
+    fun signInWithGoogle(activity: Activity, missingConfigMsg: String) {
+        if (!SupabaseConfig.isConfigured) {
+            _uiMessage.value = missingConfigMsg
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            GoogleSignInHelper.requestGoogleIdToken(activity)
+                .onSuccess { outcome ->
+                    repository.signInWithGoogle(outcome.idToken, outcome.rawNonce)
+                        .onSuccess {
+                            val roleNote = if (it.isDeveloperAuthorized) " · Developer" else ""
+                            _uiMessage.value = "✓ ${it.email}$roleNote"
+                        }
+                        .onFailure { _uiMessage.value = it.message ?: "Supabase Google login failed" }
+                }
+                .onFailure { _uiMessage.value = it.message ?: "Google Sign-In failed" }
+            _isBusy.value = false
+        }
+    }
+
+    fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String, missingConfigMsg: String) {
+        if (!SupabaseConfig.isConfigured) {
+            _uiMessage.value = missingConfigMsg
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             repository.signUp(email, password, displayName)
@@ -292,7 +353,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun resetPassword(email: String, sentMsg: String) {
+    fun resetPassword(email: String, sentMsg: String, missingConfigMsg: String) {
+        if (!SupabaseConfig.isConfigured) {
+            _uiMessage.value = missingConfigMsg
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             repository.resetPassword(email)
@@ -371,6 +436,13 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     fun addInternetArchivePreset() {
         viewModelScope.launch {
             val preset = repository.addInternetArchivePreset()
+            _uiMessage.value = "✓ ${preset.name}"
+        }
+    }
+
+    fun addGutendexNovelsPreset() {
+        viewModelScope.launch {
+            val preset = repository.addGutendexNovelsPreset()
             _uiMessage.value = "✓ ${preset.name}"
         }
     }

@@ -28,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -76,6 +78,7 @@ import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.VoidCharcoal
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     mangaList: List<MangaEntity>,
@@ -84,7 +87,10 @@ fun HomeScreen(
     history: List<ReadingHistoryEntity>,
     syncState: SyncState,
     isBusy: Boolean,
+    isRefreshing: Boolean,
+    isDeveloperAuthorized: Boolean,
     onRetrySync: () -> Unit,
+    onPullToRefresh: () -> Unit,
     onOpenManga: (String) -> Unit,
     onOpenReader: (String, String, Int) -> Unit,
     onOpenLibraryWithCategory: (String?) -> Unit,
@@ -102,13 +108,20 @@ fun HomeScreen(
     val featured = remember(mangaList) { mangaList.firstOrNull { it.isFeatured } ?: mangaList.firstOrNull() }
     val mangaById = remember(mangaList) { mangaList.associateBy { it.id } }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onPullToRefresh,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
-        contentPadding = PaddingValues(bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .background(ObsidianBlack)
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBlack),
+            contentPadding = PaddingValues(bottom = 100.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
         // Brand Header + Status
         item {
             Row(
@@ -207,20 +220,22 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (featured != null) strings.startReading else strings.heroActionExplore)
                             }
-                            OutlinedButton(
-                                onClick = onOpenAdminSources,
-                                border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.55f)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("hero_sources_button")
-                            ) {
-                                Icon(
-                                    Icons.Rounded.CloudSync,
-                                    contentDescription = null,
-                                    tint = AuroraCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.heroActionSources, color = Color.White)
+                            if (isDeveloperAuthorized) {
+                                OutlinedButton(
+                                    onClick = onOpenAdminSources,
+                                    border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("hero_sources_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CloudSync,
+                                        contentDescription = null,
+                                        tint = AuroraCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.heroActionSources, color = Color.White)
+                                }
                             }
                         }
                     }
@@ -387,8 +402,8 @@ fun HomeScreen(
                     drawableRes = R.drawable.img_empty_library,
                     title = strings.emptyLibraryTitle,
                     body = strings.emptyLibraryBody,
-                    primaryActionLabel = strings.heroActionSources,
-                    onPrimaryAction = onOpenAdminSources,
+                    primaryActionLabel = if (isDeveloperAuthorized) strings.heroActionSources else strings.syncNow,
+                    onPrimaryAction = if (isDeveloperAuthorized) onOpenAdminSources else onPullToRefresh,
                     secondaryActionLabel = strings.retryConnection,
                     onSecondaryAction = onRetrySync,
                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -510,6 +525,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 }
 

@@ -165,7 +165,22 @@ data class AppStrings(
     val statusFailed: String,
     val resolve: String,
     val dismiss: String,
-    val addCategory: String
+    val addCategory: String,
+    val signInWithGoogle: String,
+    val orDivider: String,
+    val missingSupabaseConfigError: String,
+    val missingGoogleClientIdError: String,
+    val invalidEmailError: String,
+    val shortPasswordError: String,
+    val typeAll: String,
+    val typeManga: String,
+    val typeNovel: String,
+    val addGutendexPreset: String,
+    val developerMode: String,
+    val developerAddContent: String,
+    val novelBodyLabel: String,
+    val syncNow: String,
+    val syncingComplete: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -311,7 +326,22 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         statusFailed = "فشل",
         resolve = "تم الحل",
         dismiss = "تجاهل",
-        addCategory = "إضافة تصنيف"
+        addCategory = "إضافة تصنيف",
+        signInWithGoogle = "تسجيل الدخول بحساب Google",
+        orDivider = "أو",
+        missingSupabaseConfigError = "مفتاح SUPABASE_ANON_KEY غير مضاف بعد. أضفه في لوحة Secrets في AI Studio ثم أعد المحاولة.",
+        missingGoogleClientIdError = "مفتاح GOOGLE_WEB_CLIENT_ID غير مضاف. أضفه في لوحة Secrets وفعّل Google في Supabase Auth.",
+        invalidEmailError = "يرجى إدخال بريد إلكتروني صحيح.",
+        shortPasswordError = "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.",
+        typeAll = "الكل",
+        typeManga = "مانغا",
+        typeNovel = "روايات",
+        addGutendexPreset = "إضافة مصدر Gutendex للروايات (مجال عام)",
+        developerMode = "وضع المطور",
+        developerAddContent = "إضافة مانغا / رواية",
+        novelBodyLabel = "نص الفصل (للروايات)",
+        syncNow = "مزامنة الآن",
+        syncingComplete = "تم التحديث والمزامنة"
     )
 
     AppLanguage.EN -> AppStrings(
@@ -456,7 +486,22 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         statusFailed = "Failed",
         resolve = "Resolve",
         dismiss = "Dismiss",
-        addCategory = "Add Category"
+        addCategory = "Add Category",
+        signInWithGoogle = "Sign in with Google",
+        orDivider = "OR",
+        missingSupabaseConfigError = "SUPABASE_ANON_KEY is missing. Add it in AI Studio Secrets and retry.",
+        missingGoogleClientIdError = "GOOGLE_WEB_CLIENT_ID is missing. Add it in Secrets and enable Google in Supabase Auth.",
+        invalidEmailError = "Please enter a valid email address.",
+        shortPasswordError = "Password must be at least 6 characters.",
+        typeAll = "All",
+        typeManga = "Manga",
+        typeNovel = "Novels",
+        addGutendexPreset = "Add Gutendex Novels Preset (Public Domain)",
+        developerMode = "Developer Mode",
+        developerAddContent = "Add Manga / Novel",
+        novelBodyLabel = "Chapter Text (for novels)",
+        syncNow = "Sync Now",
+        syncingComplete = "Sync complete"
     )
 
     AppLanguage.FR -> AppStrings(
@@ -601,7 +646,22 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         statusFailed = "Échec",
         resolve = "Résolu",
         dismiss = "Ignorer",
-        addCategory = "Ajouter catégorie"
+        addCategory = "Ajouter catégorie",
+        signInWithGoogle = "Continuer avec Google",
+        orDivider = "OU",
+        missingSupabaseConfigError = "SUPABASE_ANON_KEY manquant. Ajoutez-le dans AI Studio Secrets.",
+        missingGoogleClientIdError = "GOOGLE_WEB_CLIENT_ID manquant. Ajoutez-le dans Secrets et activez Google dans Supabase.",
+        invalidEmailError = "Veuillez saisir une adresse e-mail valide.",
+        shortPasswordError = "Le mot de passe doit contenir au moins 6 caractères.",
+        typeAll = "Tout",
+        typeManga = "Manga",
+        typeNovel = "Romans",
+        addGutendexPreset = "Ajouter la source Gutendex (Romans)",
+        developerMode = "Mode Développeur",
+        developerAddContent = "Ajouter Manga / Roman",
+        novelBodyLabel = "Texte du chapitre (romans)",
+        syncNow = "Synchroniser",
+        syncingComplete = "Synchronisation terminée"
     )
 }
 

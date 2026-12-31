@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -52,14 +54,19 @@ import com.example.ui.theme.HairlineSlate
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SapphireBlue
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     mangaList: List<MangaEntity>,
     categories: List<CategoryEntity>,
     filter: LibraryFilter,
+    isRefreshing: Boolean,
+    isDeveloperAuthorized: Boolean,
+    onPullToRefresh: () -> Unit,
     onQueryChange: (String) -> Unit,
     onCategorySelect: (String?) -> Unit,
     onStatusSelect: (String?) -> Unit,
+    onContentTypeSelect: (String?) -> Unit,
     onSortSelect: (LibrarySort) -> Unit,
     onLoadMore: () -> Unit,
     onOpenManga: (String) -> Unit,
@@ -79,7 +86,8 @@ fun LibraryScreen(
             val catOk = filter.categorySlug.isNullOrBlank() ||
                 m.categoriesCsv.lowercase().contains(filter.categorySlug.lowercase())
             val statusOk = filter.status.isNullOrBlank() || m.status == filter.status
-            queryOk && catOk && statusOk
+            val typeOk = filter.contentType.isNullOrBlank() || m.contentType == filter.contentType
+            queryOk && catOk && statusOk && typeOk
         }
         when (filter.sort) {
             LibrarySort.LATEST -> matched.sortedByDescending { it.updatedAt }
@@ -89,11 +97,18 @@ fun LibraryScreen(
     }
     val paged = filtered.take(filter.pageLimit)
 
-    Column(
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onPullToRefresh,
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBlack)
+        ) {
         // Header + Search Bar
         Column(
             modifier = Modifier
@@ -131,6 +146,28 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .testTag("library_search_input")
             )
+
+            // Content type chips (All / Manga / Novels)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val types = listOf(
+                    null to strings.typeAll,
+                    "manga" to strings.typeManga,
+                    "novel" to strings.typeNovel
+                )
+                items(types) { (code, label) ->
+                    FilterChip(
+                        selected = filter.contentType == code,
+                        onClick = { onContentTypeSelect(code) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ElectricViolet,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = ElevatedObsidian
+                        ),
+                        modifier = Modifier.testTag("library_type_${code ?: "all"}")
+                    )
+                }
+            }
 
             // Status filter chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,8 +246,8 @@ fun LibraryScreen(
                     drawableRes = R.drawable.img_empty_library,
                     title = strings.emptyLibraryTitle,
                     body = if (mangaList.isEmpty()) strings.emptyLibraryBody else strings.emptySearchBody,
-                    primaryActionLabel = if (mangaList.isEmpty()) strings.heroActionSources else null,
-                    onPrimaryAction = if (mangaList.isEmpty()) onOpenAdminSources else null
+                    primaryActionLabel = if (isDeveloperAuthorized && mangaList.isEmpty()) strings.heroActionSources else strings.syncNow,
+                    onPrimaryAction = if (isDeveloperAuthorized && mangaList.isEmpty()) onOpenAdminSources else onPullToRefresh
                 )
             }
         } else {
@@ -247,6 +284,7 @@ fun LibraryScreen(
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { Spacer(modifier = Modifier.height(8.dp)) }
             }
+        }
         }
     }
 }

@@ -98,8 +98,8 @@ fun AdminScreen(
 ) {
     val strings = LocalAppStrings.current
 
-    // Server-side RBAC gate when Supabase IS configured
-    if (SupabaseConfig.isConfigured && !session.isAdminVerified) {
+    // Strict Developer RBAC gate: ONLY jzhsbbsbskz@gmail.com with verified server-side admin_roles
+    if (!session.isDeveloperAuthorized) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -373,6 +373,15 @@ fun AdminScreen(
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.addArchivePreset)
+                            }
+                            Button(
+                                onClick = { viewModel.addGutendexNovelsPreset() },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                modifier = Modifier.fillMaxWidth().testTag("add_gutendex_preset_btn")
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.addGutendexPreset)
                             }
                             OutlinedButton(
                                 onClick = { showAddSource = true },

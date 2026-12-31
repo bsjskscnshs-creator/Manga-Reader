@@ -4,6 +4,11 @@ import com.example.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.InetAddress
 
+object AppConstants {
+    /** Only this account email can unlock the Developer / Admin surface after server-side verification. */
+    const val DEVELOPER_EMAIL = "jzhsbbsbskz@gmail.com"
+}
+
 object SupabaseConfig {
     val url: String = BuildConfig.SUPABASE_URL.trimEnd('/')
     val anonKey: String
@@ -18,6 +23,20 @@ object SupabaseConfig {
             anonKey.isNotBlank() &&
             !anonKey.startsWith("MY_") &&
             anonKey.length > 20
+}
+
+object GoogleAuthConfig {
+    val webClientId: String
+        get() = try {
+            BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+        } catch (_: Throwable) {
+            ""
+        }
+
+    val isConfigured: Boolean
+        get() = webClientId.isNotBlank() &&
+            !webClientId.startsWith("MY_") &&
+            webClientId.endsWith(".apps.googleusercontent.com")
 }
 
 /**
@@ -37,7 +56,6 @@ object UrlSecurityValidator {
         if (host == "127.0.0.1" || host == "0.0.0.0" || host == "169.254.169.254" || host == "::1") {
             return false
         }
-        // Reject raw private IPv4 ranges
         if (host.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
             val parts = host.split(".").mapNotNull { it.toIntOrNull() }
             if (parts.size == 4) {
@@ -51,9 +69,6 @@ object UrlSecurityValidator {
         return true
     }
 
-    /**
-     * Checks resolved IP addresses off the main thread right before executing external requests.
-     */
     fun isResolvedHostSafe(rawUrl: String): Boolean {
         if (!isSafeHttpsUrl(rawUrl)) return false
         val host = rawUrl.trim().toHttpUrlOrNull()?.host ?: return false

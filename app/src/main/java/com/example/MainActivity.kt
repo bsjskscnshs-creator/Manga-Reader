@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Explore
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -142,7 +144,10 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle()
     val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+
+    val isDeveloperAuthorized = session.isDeveloperAuthorized
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage
@@ -153,13 +158,15 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     }
 
     val unreadAlerts = notifications.count { !it.isRead }
-    val tabs = listOf(
-        NavTabItem(Routes.HOME, "home", strings.navHome, Icons.Rounded.Home, Icons.Outlined.Home),
-        NavTabItem(Routes.LIBRARY, "library", strings.navLibrary, Icons.Rounded.Explore, Icons.Outlined.Explore),
-        NavTabItem(Routes.MY_LIST, "mylist", strings.navMyList, Icons.Rounded.Bookmarks, Icons.Outlined.Bookmarks, unreadAlerts),
-        NavTabItem(Routes.admin(0), "admin", strings.navAdmin, Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, pendingCount),
-        NavTabItem(Routes.PROFILE, "profile", strings.navProfile, Icons.Rounded.Person, Icons.Outlined.Person)
-    )
+    val tabs = buildList {
+        add(NavTabItem(Routes.HOME, "home", strings.navHome, Icons.Rounded.Home, Icons.Outlined.Home))
+        add(NavTabItem(Routes.LIBRARY, "library", strings.navLibrary, Icons.Rounded.Explore, Icons.Outlined.Explore))
+        add(NavTabItem(Routes.MY_LIST, "mylist", strings.navMyList, Icons.Rounded.Bookmarks, Icons.Outlined.Bookmarks, unreadAlerts))
+        if (isDeveloperAuthorized) {
+            add(NavTabItem(Routes.admin(0), "admin", strings.developerMode, Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, pendingCount))
+        }
+        add(NavTabItem(Routes.PROFILE, "profile", strings.navProfile, Icons.Rounded.Person, Icons.Outlined.Person))
+    }
 
     val navigateTab: (String) -> Unit = { target ->
         navController.navigate(target) {
@@ -176,6 +183,18 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
             containerColor = ObsidianBlack,
             contentWindowInsets = if (isReaderRoute) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                if (isDeveloperAuthorized && (currentRoute == Routes.HOME || currentRoute == Routes.LIBRARY)) {
+                    ExtendedFloatingActionButton(
+                        onClick = { navigateTab(Routes.admin(1)) },
+                        containerColor = ElectricViolet,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        text = { Text(strings.developerAddContent) },
+                        modifier = Modifier.testTag("developer_quick_add_fab")
+                    )
+                }
+            },
             bottomBar = {
                 if (showNavigationChrome && !useRail) {
                     NavigationBar(containerColor = VoidCharcoal) {
@@ -246,7 +265,10 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 history = history,
                                 syncState = syncState,
                                 isBusy = isBusy,
+                                isRefreshing = isRefreshing,
+                                isDeveloperAuthorized = isDeveloperAuthorized,
                                 onRetrySync = { viewModel.checkConnection() },
+                                onPullToRefresh = { viewModel.pullToRefreshSync(strings.syncingComplete) },
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
                                 onOpenReader = { mId, cId, p -> navController.navigate(Routes.reader(mId, cId, p)) },
                                 onOpenLibraryWithCategory = { slug ->
@@ -262,9 +284,13 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 mangaList = approvedManga,
                                 categories = categories,
                                 filter = libraryFilter,
+                                isRefreshing = isRefreshing,
+                                isDeveloperAuthorized = isDeveloperAuthorized,
+                                onPullToRefresh = { viewModel.pullToRefreshSync(strings.syncingComplete) },
                                 onQueryChange = viewModel::updateSearchQuery,
                                 onCategorySelect = viewModel::selectCategoryFilter,
                                 onStatusSelect = viewModel::selectStatusFilter,
+                                onContentTypeSelect = viewModel::selectContentTypeFilter,
                                 onSortSelect = viewModel::selectSort,
                                 onLoadMore = viewModel::loadMoreLibrary,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
@@ -318,10 +344,12 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 isBusy = isBusy,
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
+                                onGoogleSignIn = viewModel::signInWithGoogle,
                                 onSignUp = viewModel::signUp,
                                 onResetPassword = viewModel::resetPassword,
                                 onSignOut = viewModel::signOut,
                                 onUpdateProfile = viewModel::updateProfileWithAvatar,
+                                onOpenDeveloperConsole = { navigateTab(Routes.admin(0)) },
                                 onSelectLanguage = viewModel::setLanguage,
                                 onSelectReaderMode = viewModel::setReaderMode
                             )

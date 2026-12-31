@@ -40,6 +40,10 @@ data class StoredSession(
     val isAdminVerified: Boolean = false
 ) {
     val isSignedIn: Boolean get() = accessToken.isNotBlank() && userId.isNotBlank()
+    val isDeveloperEmail: Boolean
+        get() = isSignedIn && email.trim().equals(AppConstants.DEVELOPER_EMAIL, ignoreCase = true)
+    val isDeveloperAuthorized: Boolean
+        get() = isDeveloperEmail && isAdminVerified
 }
 
 class PreferencesManager(private val context: Context) {

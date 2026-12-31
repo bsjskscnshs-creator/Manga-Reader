@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -364,6 +365,26 @@ class MangaRepository(
     // ------------------------------------------------------------------------
     suspend fun signIn(email: String, password: String): Result<StoredSession> {
         val result = supabase.signIn(email, password)
+        return result.map { auth ->
+            val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
+            val session = StoredSession(
+                accessToken = auth.accessToken,
+                refreshToken = auth.refreshToken,
+                userId = auth.userId,
+                email = auth.email,
+                displayName = auth.displayName,
+                isAdminVerified = isAdmin
+            )
+            preferences.saveSession(session)
+            adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
+            syncUserDataFromSupabase(session)
+            if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
+            session
+        }
+    }
+
+    suspend fun signInWithGoogle(idToken: String, rawNonce: String): Result<StoredSession> {
+        val result = supabase.signInWithGoogleIdToken(idToken, rawNonce)
         return result.map { auth ->
             val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
             val session = StoredSession(
@@ -833,6 +854,52 @@ class MangaRepository(
         return preset
     }
 
+    suspend fun addGutendexNovelsPreset(): SourceEntity {
+        val preset = SourceEntity(
+            id = "src-gutendex-novels",
+            name = "Gutendex / Project Gutenberg (Novels)",
+            baseUrl = SourceImporterEngine.GUTENDEX_BASE_URL,
+            adapterType = "gutendex",
+            apiEndpoint = SourceImporterEngine.GUTENDEX_NOVELS_URL,
+            scheduleHours = 24,
+            termsConfirmed = true,
+            enabled = true,
+            lastStatus = "idle"
+        )
+        upsertSource(preset)
+        return preset
+    }
+
+    /**
+     * Checks all enabled, terms-confirmed sources and queues newly discovered items into Pending.
+     * Creates a local notification when new works are found.
+     */
+    suspend fun syncEnabledSources(respectSchedule: Boolean): Int {
+        val allSources = adminDao.observeSources().first()
+        val now = System.currentTimeMillis()
+        var totalNew = 0
+        for (src in allSources) {
+            if (!src.enabled || !src.termsConfirmed) continue
+            val elapsedMs = now - (src.lastCheckedAt ?: 0L)
+            val intervalMs = src.scheduleHours.coerceAtLeast(1) * 3600_000L
+            if (respectSchedule && src.lastCheckedAt != null && elapsedMs < intervalMs) continue
+            val job = runImportJob(src, limit = 6)
+            totalNew += job.itemsQueued
+        }
+        if (totalNew > 0) {
+            val uid = preferences.getSessionSnapshot().userId.ifBlank { "local" }
+            activityDao.upsertNotification(
+                NotificationEntity(
+                    id = UUID.randomUUID().toString(),
+                    userId = uid,
+                    title = "MY MANGA · تحديث جديد",
+                    body = "تم جلب $totalNew عمل/فصل جديد إلى قائمة المراجعة والمزامنة."
+                )
+            )
+        }
+        return totalNew
+    }
+
     /**
      * Runs a real HTTP import job, deduplicates against pending_content and manga,
      * queues new records STRICTLY into Pending (never directly visible to readers),
@@ -908,9 +975,10 @@ class MangaRepository(
             artist = item.artist.trim(),
             categoriesCsv = item.categoriesText.trim(),
             status = "completed",
+            contentType = if (item.contentType == "novel") "novel" else "manga",
             approvalStatus = "approved",
             isFeatured = false,
-            chaptersCount = if (pageUrls.isNotEmpty()) 1 else 0,
+            chaptersCount = if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) 1 else 0,
             sourceId = item.sourceId,
             externalId = item.externalId,
             licenseNote = item.licenseNote,
@@ -918,14 +986,15 @@ class MangaRepository(
             updatedAt = System.currentTimeMillis()
         )
         upsertManga(manga)
-        if (pageUrls.isNotEmpty()) {
+        if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) {
             val chapter = ChapterEntity(
                 id = "${mangaId}_ch1",
                 mangaId = mangaId,
                 chapterNumber = 1.0,
-                title = "Ch. 1",
+                title = if (item.contentType == "novel") "Chapter 1" else "Ch. 1",
                 language = "en",
-                pagesCount = pageUrls.size,
+                bodyText = item.bodyText,
+                pagesCount = if (pageUrls.isNotEmpty()) pageUrls.size else 1,
                 approvalStatus = "approved",
                 sourceId = item.sourceId,
                 externalId = "${item.externalId}_ch1"
@@ -965,6 +1034,7 @@ class MangaRepository(
         author = optString("author"),
         artist = optString("artist"),
         status = optString("status", "ongoing"),
+        contentType = optString("content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
         approvalStatus = optString("approval_status", "approved"),
         isFeatured = optBoolean("is_featured", false),
         ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
@@ -989,6 +1059,7 @@ class MangaRepository(
         .put("author", author)
         .put("artist", artist)
         .put("status", status)
+        .put("content_type", contentType)
         .put("approval_status", approvalStatus)
         .put("is_featured", isFeatured)
         .put("license_note", licenseNote)

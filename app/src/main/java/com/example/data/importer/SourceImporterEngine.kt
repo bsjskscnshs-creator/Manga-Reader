@@ -93,6 +93,7 @@ class SourceImporterEngine {
         }
         return@withContext when (source.adapterType) {
             "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
+            "gutendex" -> fetchGutendexNovels(source, jobId, limit)
             else -> fetchCustomJsonFeed(source, jobId, limit)
         }
     }
@@ -273,7 +274,7 @@ class SourceImporterEngine {
                             sourceName = source.name,
                             jobId = jobId,
                             externalId = extId,
-                            contentType = "manga",
+                            contentType = obj.optString("content_type").ifBlank { obj.optString("type") }.ifBlank { "manga" }.lowercase(),
                             title = title,
                             description = obj.optString("description").trim(),
                             coverUrl = cover,
@@ -282,6 +283,7 @@ class SourceImporterEngine {
                             categoriesText = extractStringOrArray(obj, "categories"),
                             licenseNote = obj.optString("license").ifBlank { "Authorized JSON Feed" },
                             pageUrlsCsv = pageUrls.joinToString("\n"),
+                            bodyText = obj.optString("body_text").trim(),
                             status = "pending"
                         )
                     )
@@ -290,6 +292,87 @@ class SourceImporterEngine {
             }
         } catch (t: Throwable) {
             ImportFetchResult(emptyList(), t.message ?: "Custom JSON import failed")
+        }
+    }
+
+    /**
+     * Fetches real public-domain novels from Gutendex (Project Gutenberg official open JSON API).
+     */
+    private fun fetchGutendexNovels(
+        source: SourceEntity,
+        jobId: String,
+        limit: Int
+    ): ImportFetchResult {
+        val endpoint = source.apiEndpoint.ifBlank { GUTENDEX_NOVELS_URL }.trim()
+        if (!UrlSecurityValidator.isResolvedHostSafe(endpoint)) {
+            return ImportFetchResult(emptyList(), "Blocked unsafe URL (must be public HTTPS)")
+        }
+        return try {
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("User-Agent", "MY-MANGA-Android/1.0 (Public Domain Reader)")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return ImportFetchResult(emptyList(), "HTTP ${resp.code}: ${resp.message}")
+                }
+                val results = JSONObject(raw).optJSONArray("results") ?: JSONArray()
+                val items = mutableListOf<PendingContentEntity>()
+                for (i in 0 until minOf(results.length(), limit)) {
+                    val book = results.optJSONObject(i) ?: continue
+                    val id = book.optInt("id", 0)
+                    if (id == 0) continue
+                    val title = book.optString("title").trim()
+                    if (title.isBlank()) continue
+                    val authorsArr = book.optJSONArray("authors") ?: JSONArray()
+                    val author = buildList {
+                        for (a in 0 until authorsArr.length()) {
+                            val name = authorsArr.optJSONObject(a)?.optString("name").orEmpty().trim()
+                            if (name.isNotBlank()) add(name)
+                        }
+                    }.joinToString(", ")
+                    val formats = book.optJSONObject("formats") ?: JSONObject()
+                    val cover = formats.optString("image/jpeg").trim()
+                        .let { if (UrlSecurityValidator.isSafeHttpsUrl(it)) it else "" }
+                    val textUrl = formats.optString("text/plain; charset=utf-8")
+                        .ifBlank { formats.optString("text/plain; charset=us-ascii") }
+                        .ifBlank { formats.optString("text/plain") }
+                    val subjects = extractStringOrArray(book, "subjects").split(",").take(3).joinToString(",") { it.trim() }
+                    val summaryArr = book.optJSONArray("summaries")
+                    val summary = if (summaryArr != null && summaryArr.length() > 0) summaryArr.optString(0) else ""
+                    val previewExcerpt = if (summary.isNotBlank()) summary else "Public domain classic from Project Gutenberg (#$id)."
+                    val bodyPreview = if (UrlSecurityValidator.isSafeHttpsUrl(textUrl)) {
+                        "$previewExcerpt\n\nSource text URL: $textUrl"
+                    } else previewExcerpt
+
+                    items.add(
+                        PendingContentEntity(
+                            id = UUID.randomUUID().toString(),
+                            sourceId = source.id,
+                            sourceName = source.name,
+                            jobId = jobId,
+                            externalId = "gutendex-$id",
+                            contentType = "novel",
+                            title = title,
+                            description = previewExcerpt,
+                            coverUrl = cover,
+                            author = author.ifBlank { "Classic Author" },
+                            artist = "",
+                            categoriesText = subjects.ifBlank { "classic, novel" },
+                            licenseNote = "Project Gutenberg Public Domain (Gutendex API)",
+                            pageUrlsCsv = "",
+                            bodyText = bodyPreview,
+                            status = "pending"
+                        )
+                    )
+                }
+                ImportFetchResult(items)
+            }
+        } catch (t: Throwable) {
+            ImportFetchResult(emptyList(), t.message ?: "Gutendex fetch failed")
         }
     }
 
@@ -311,5 +394,7 @@ class SourceImporterEngine {
         const val INTERNET_ARCHIVE_BASE_URL = "https://archive.org"
         const val INTERNET_ARCHIVE_SEARCH_URL =
             "https://archive.org/advancedsearch.php?q=collection%3Acomics+AND+mediatype%3Atexts+AND+(manga+OR+comic)&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description&fl%5B%5D=creator&fl%5B%5D=subject&sort%5B%5D=downloads+desc&rows=10&page=1&output=json"
+        const val GUTENDEX_BASE_URL = "https://gutendex.com"
+        const val GUTENDEX_NOVELS_URL = "https://gutendex.com/books/?mime_type=text%2Fplain"
     }
 }

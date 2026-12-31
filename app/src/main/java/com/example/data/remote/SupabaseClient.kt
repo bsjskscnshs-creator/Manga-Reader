@@ -125,6 +125,53 @@ class SupabaseClient {
         }
     }
 
+    suspend fun signInWithGoogleIdToken(idToken: String, rawNonce: String? = null): Result<AuthResultData> =
+        withContext(Dispatchers.IO) {
+            if (!SupabaseConfig.isConfigured) {
+                return@withContext Result.failure(
+                    IllegalStateException("Supabase غير مهيأ: أضف SUPABASE_ANON_KEY في لوحة Secrets.")
+                )
+            }
+            try {
+                val payload = JSONObject()
+                    .put("provider", "google")
+                    .put("id_token", idToken)
+                if (!rawNonce.isNullOrBlank()) {
+                    payload.put("nonce", rawNonce)
+                }
+                val url = "${SupabaseConfig.url}/auth/v1/token?grant_type=id_token"
+                val req = baseHeaders(
+                    Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
+                ).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(Exception(parseError(body, resp.code)))
+                    }
+                    val json = JSONObject(body)
+                    val user = json.getJSONObject("user")
+                    val meta = user.optJSONObject("user_metadata")
+                    val email = user.optString("email")
+                    val displayName = meta?.optString("full_name")
+                        ?.ifBlank { meta.optString("name") }
+                        ?.ifBlank { meta.optString("display_name") }
+                        .orEmpty()
+                        .ifBlank { email.substringBefore("@") }
+                    Result.success(
+                        AuthResultData(
+                            accessToken = json.getString("access_token"),
+                            refreshToken = json.optString("refresh_token"),
+                            userId = user.getString("id"),
+                            email = email,
+                            displayName = displayName
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+
     suspend fun signUp(email: String, password: String, displayName: String): Result<AuthResultData?> =
         withContext(Dispatchers.IO) {
             if (!SupabaseConfig.isConfigured) {

@@ -50,6 +50,7 @@ fun MangaEditorDialog(
     var categoriesCsv by remember { mutableStateOf(existing?.categoriesCsv.orEmpty()) }
     var coverUrl by remember { mutableStateOf(existing?.coverUrl.orEmpty()) }
     var status by remember { mutableStateOf(existing?.status ?: "ongoing") }
+    var contentType by remember { mutableStateOf(existing?.contentType ?: "manga") }
     var isFeatured by remember { mutableStateOf(existing?.isFeatured ?: false) }
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -79,6 +80,11 @@ fun MangaEditorDialog(
                     Text(if (pickedUri != null) "✓ ${strings.pickCover}" else strings.pickCover)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("manga" to strings.typeManga, "novel" to strings.typeNovel).forEach { (k, l) ->
+                        FilterChip(selected = contentType == k, onClick = { contentType = k }, label = { Text(l) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("ongoing" to strings.filterOngoing, "completed" to strings.filterCompleted, "hiatus" to strings.filterHiatus).forEach { (k, l) ->
                         FilterChip(selected = status == k, onClick = { status = k }, label = { Text(l) })
                     }
@@ -101,6 +107,7 @@ fun MangaEditorDialog(
                         categoriesCsv = categoriesCsv.trim(),
                         coverUrl = coverUrl.trim(),
                         status = status,
+                        contentType = contentType,
                         approvalStatus = "approved",
                         isFeatured = isFeatured
                     )
@@ -122,6 +129,7 @@ fun ChapterEditorDialog(
     var numberStr by remember { mutableStateOf("1") }
     var title by remember { mutableStateOf("") }
     var urlsText by remember { mutableStateOf("") }
+    var bodyText by remember { mutableStateOf("") }
     var pickedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
 
     val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
@@ -152,6 +160,13 @@ fun ChapterEditorDialog(
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = bodyText,
+                    onValueChange = { bodyText = it },
+                    label = { Text(strings.novelBodyLabel) },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
@@ -163,6 +178,7 @@ fun ChapterEditorDialog(
                         mangaId = mangaId,
                         chapterNumber = numberStr.toDoubleOrNull() ?: 1.0,
                         title = title.trim(),
+                        bodyText = bodyText.trim(),
                         approvalStatus = "approved"
                     )
                     onSave(ch, urlsText, pickedUris)

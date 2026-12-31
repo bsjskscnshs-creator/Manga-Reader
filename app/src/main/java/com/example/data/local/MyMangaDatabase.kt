@@ -23,7 +23,7 @@ import androidx.room.RoomDatabase
         PendingContentEntity::class,
         ReportEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MyMangaDatabase : RoomDatabase() {

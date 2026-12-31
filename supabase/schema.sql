@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS public.sources (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     base_url TEXT NOT NULL CHECK (base_url ~* '^https://'),
-    adapter_type TEXT NOT NULL DEFAULT 'custom_json' CHECK (adapter_type IN ('internet_archive', 'custom_json', 'opds_json')),
+    adapter_type TEXT NOT NULL DEFAULT 'custom_json' CHECK (adapter_type IN ('internet_archive', 'gutendex', 'custom_json', 'opds_json')),
     api_endpoint TEXT NOT NULL,
     auth_header_name TEXT,
     field_mapping JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS public.manga (
     author TEXT NOT NULL DEFAULT '',
     artist TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'ongoing' CHECK (status IN ('ongoing', 'completed', 'hiatus', 'cancelled')),
+    content_type TEXT NOT NULL DEFAULT 'manga' CHECK (content_type IN ('manga', 'novel')),
     approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending', 'approved', 'rejected', 'failed')),
     is_featured BOOLEAN NOT NULL DEFAULT false,
     rating_avg NUMERIC(3,2) NOT NULL DEFAULT 0.00,
@@ -143,6 +144,7 @@ CREATE TABLE IF NOT EXISTS public.chapters (
     chapter_number NUMERIC(8,2) NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     language TEXT NOT NULL DEFAULT 'ar',
+    body_text TEXT NOT NULL DEFAULT '',
     pages_count INT NOT NULL DEFAULT 0,
     views_count BIGINT NOT NULL DEFAULT 0,
     approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending', 'approved', 'rejected', 'failed')),
@@ -457,3 +459,13 @@ CREATE POLICY "avatars_public_read" ON storage.objects FOR SELECT USING (bucket_
 CREATE POLICY "avatars_auth_write" ON storage.objects FOR INSERT WITH CHECK (
     bucket_id = 'avatars' AND auth.uid() IS NOT NULL AND (storage.foldername(name))[1] = auth.uid()::text
 );
+
+-- ============================================================================
+-- DEVELOPER / SUPER ADMIN GRANT (Run after jzhsbbsbskz@gmail.com signs in once)
+-- ============================================================================
+INSERT INTO public.admin_roles (user_id, role)
+SELECT id, 'super_admin'
+FROM auth.users
+WHERE lower(email) = 'jzhsbbsbskz@gmail.com'
+ON CONFLICT (user_id) DO UPDATE SET role = 'super_admin';
+

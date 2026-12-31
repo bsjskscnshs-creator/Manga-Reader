@@ -178,7 +178,31 @@ fun ReaderScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        if (pages.isEmpty()) {
+        if (pages.isEmpty() && !currentChapter?.bodyText.isNullOrBlank()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBlack)
+                    .clickable { showChrome = !showChrome }
+                    .padding(horizontal = 22.dp, vertical = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Text(
+                        text = currentChapter?.title.orEmpty(),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = AuroraCyan
+                    )
+                }
+                item {
+                    Text(
+                        text = currentChapter?.bodyText.orEmpty(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+        } else if (pages.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
