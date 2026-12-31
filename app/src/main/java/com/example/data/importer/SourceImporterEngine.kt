@@ -26,7 +26,9 @@ data class ImportFetchResult(
  * 2) Custom authorized HTTPS JSON/OPDS feeds configured by the Admin.
  * Never scrapes protected sites or fabricates mock entries.
  */
-class SourceImporterEngine {
+class SourceImporterEngine(
+    val mangaDexClient: MangaDexClient = MangaDexClient()
+) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -92,10 +94,64 @@ class SourceImporterEngine {
             )
         }
         return@withContext when (source.adapterType) {
+            "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit)
             "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
             "gutendex" -> fetchGutendexNovels(source, jobId, limit)
             else -> fetchCustomJsonFeed(source, jobId, limit)
         }
+    }
+
+    suspend fun fetchMangaDexPending(
+        source: SourceEntity,
+        jobId: String,
+        query: String = "",
+        originalLanguages: List<String> = emptyList(),
+        tagIds: List<String> = emptyList(),
+        statuses: List<String> = emptyList(),
+        sort: String = "followedCount",
+        limit: Int = 20,
+        offset: Int = 0
+    ): ImportFetchResult = withContext(Dispatchers.IO) {
+        val result = mangaDexClient.searchManga(
+            query = query,
+            originalLanguages = originalLanguages,
+            includedTagIds = tagIds,
+            statuses = statuses,
+            sort = sort,
+            limit = limit,
+            offset = offset
+        )
+        return@withContext result.fold(
+            onSuccess = { search ->
+                val items = search.items.map { dto ->
+                    PendingContentEntity(
+                        id = UUID.randomUUID().toString(),
+                        sourceId = source.id,
+                        sourceName = source.name,
+                        jobId = jobId,
+                        externalId = dto.externalId,
+                        contentType = "manga",
+                        title = dto.title,
+                        titleAlt = dto.altTitles.joinToString(" | "),
+                        description = dto.description,
+                        coverUrl = dto.coverUrl,
+                        author = dto.author,
+                        artist = dto.artist,
+                        categoriesText = dto.tags.joinToString(","),
+                        originCountry = dto.originCountry,
+                        originalLanguage = dto.originalLanguage,
+                        workStatus = dto.status,
+                        licenseNote = MangaDexClient.ATTRIBUTION_NOTE,
+                        pageUrlsCsv = "",
+                        status = "pending"
+                    )
+                }
+                ImportFetchResult(items)
+            },
+            onFailure = { err ->
+                ImportFetchResult(emptyList(), err.message ?: "MangaDex fetch failed")
+            }
+        )
     }
 
     private fun fetchInternetArchivePublicDomain(
@@ -391,6 +447,10 @@ class SourceImporterEngine {
     }
 
     companion object {
+        const val MANGADEX_SOURCE_ID = "src-mangadex-global"
+        const val MANGADEX_BASE_URL = "https://api.mangadex.org"
+        const val MANGADEX_SEARCH_URL =
+            "https://api.mangadex.org/manga?limit=20&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive&hasAvailableChapters=true"
         const val INTERNET_ARCHIVE_BASE_URL = "https://archive.org"
         const val INTERNET_ARCHIVE_SEARCH_URL =
             "https://archive.org/advancedsearch.php?q=collection%3Acomics+AND+mediatype%3Atexts+AND+(manga+OR+comic)&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description&fl%5B%5D=creator&fl%5B%5D=subject&sort%5B%5D=downloads+desc&rows=10&page=1&output=json"

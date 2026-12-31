@@ -3,8 +3,12 @@ package com.example
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.GoogleAuthConfig
+import com.example.core.GoogleCredentialResult
+import com.example.core.GoogleSignInHelper
 import com.example.core.PreferencesManager
 import com.example.core.StoredSession
+import com.example.core.SupabaseConfig
 import com.example.data.remote.SupabaseClient
 import com.example.data.remote.SupabaseErrorTranslator
 import com.example.data.remote.SupabaseHttpException
@@ -240,5 +244,87 @@ class AuthAndSessionTest {
         assertEquals("auth-callback", uri.host)
         assertNotNull(uri.encodedFragment)
         assertTrue(uri.encodedFragment!!.contains("access_token=tok_1"))
+    }
+
+    @Test
+    fun `developer console cancellation error is classified as TechnicalFailure not Cancelled`() {
+        val classified = GoogleSignInHelper.classifyCancellationException(
+            exceptionType = "GetCredentialCancellationException",
+            errorType = "android.credentials.GetCredentialException.TYPE_USER_CANCELED",
+            rawDetail = "[28444] Developer console is not set up correctly."
+        )
+        assertTrue(classified is GoogleCredentialResult.TechnicalFailure)
+        val failure = classified as GoogleCredentialResult.TechnicalFailure
+        assertTrue(failure.shouldFallbackToOAuth)
+        assertTrue(failure.arabicMessage.contains("SHA-1"))
+    }
+
+    @Test
+    fun `plain user dismissal cancellation error is classified as Cancelled`() {
+        val classified = GoogleSignInHelper.classifyCancellationException(
+            exceptionType = "GetCredentialCancellationException",
+            errorType = "android.credentials.GetCredentialException.TYPE_USER_CANCELED",
+            rawDetail = "activity is cancelled by the user."
+        )
+        assertTrue(classified is GoogleCredentialResult.Cancelled)
+    }
+
+    @Test
+    fun `google web client id fallback and oauth pkce url are properly formatted`() {
+        assertEquals(
+            "512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com",
+            GoogleAuthConfig.webClientId
+        )
+        assertTrue(GoogleAuthConfig.isConfigured)
+
+        val verifier = GoogleSignInHelper.generatePkceVerifier()
+        val challenge = GoogleSignInHelper.generatePkceChallenge(verifier)
+        val oauthUrl = SupabaseConfig.buildGoogleOAuthUrl(codeChallenge = challenge)
+        assertTrue(oauthUrl.contains("provider=google"))
+        assertTrue(oauthUrl.contains("mymanga%3A%2F%2Fauth-callback"))
+        assertTrue(oauthUrl.contains("prompt=select_account"))
+        assertTrue(oauthUrl.contains("code_challenge_method=s256"))
+        assertTrue(oauthUrl.contains("code_challenge="))
+    }
+
+    @Test
+    fun `exchangePkceCode sends auth_code and code_verifier to pkce grant endpoint`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "pkce_access_jwt",
+                  "refresh_token": "pkce_refresh_jwt",
+                  "user": {
+                    "id": "55555555-5555-5555-5555-555555555555",
+                    "email": "jzhsbbsbskz@gmail.com",
+                    "user_metadata": { "full_name": "Developer" }
+                  }
+                }
+            """.trimIndent()
+        }
+
+        val result = client.exchangePkceCode("auth_code_123", "verifier_xyz")
+        assertTrue(result.isSuccess)
+        assertEquals("pkce_access_jwt", result.getOrThrow().accessToken)
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/token?grant_type=pkce"))
+    }
+
+    @Test
+    fun `preferences manager persists and consumes pkce verifier once`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PreferencesManager(context)
+        prefs.savePendingPkceVerifier("pkce_verifier_secret")
+        assertEquals("pkce_verifier_secret", prefs.consumePendingPkceVerifier())
+        assertEquals("", prefs.consumePendingPkceVerifier())
+    }
+
+    @Test
+    fun `nonce mismatch error translates cleanly to Arabic`() {
+        val msg = SupabaseErrorTranslator.translateHttpError(
+            httpCode = 400,
+            rawMessage = "Passed nonce and nonce in id_token should either both exist or not."
+        )
+        assertTrue(msg.contains("nonce"))
+        assertTrue(msg.contains("المتصفح"))
     }
 }

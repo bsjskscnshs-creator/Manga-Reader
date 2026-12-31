@@ -31,7 +31,10 @@ fun escapeBuildConfig(value: String): String =
 
 val resolvedSupabaseUrl = resolveConfigValue("SUPABASE_URL", "https://ijgotsdyqtmijmikniif.supabase.co")
 val resolvedSupabaseAnonKey = resolveConfigValue("SUPABASE_ANON_KEY", "")
-val resolvedGoogleWebClientId = resolveConfigValue("GOOGLE_WEB_CLIENT_ID", "")
+val resolvedGoogleWebClientId = resolveConfigValue(
+  "GOOGLE_WEB_CLIENT_ID",
+  "512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com"
+)
 
 android {
   namespace = "com.example"
@@ -149,6 +152,7 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
+  implementation(libs.androidx.browser)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

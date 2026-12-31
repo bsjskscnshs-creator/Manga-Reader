@@ -60,8 +60,14 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ChapterEntity?
 
+    @Query("SELECT * FROM chapters WHERE sourceId = :sourceId AND externalId = :externalId LIMIT 1")
+    suspend fun findBySourceExternal(sourceId: String, externalId: String): ChapterEntity?
+
     @Query("SELECT COUNT(*) FROM chapters WHERE mangaId = :mangaId")
     suspend fun countForManga(mangaId: String): Int
+
+    @Query("SELECT MAX(publishedAt) FROM chapters WHERE mangaId = :mangaId")
+    suspend fun latestPublishedAtForManga(mangaId: String): Long?
 
     @Query("SELECT COUNT(*) FROM chapters")
     fun observeTotalCount(): Flow<Int>
@@ -71,6 +77,9 @@ interface ChapterDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: ChapterEntity)
+
+    @Query("UPDATE chapters SET pagesCount = :pagesCount, pagesFetchedAt = :fetchedAt WHERE id = :chapterId")
+    suspend fun updatePagesMeta(chapterId: String, pagesCount: Int, fetchedAt: Long)
 
     @Query("DELETE FROM chapters WHERE id = :id")
     suspend fun deleteById(id: String)

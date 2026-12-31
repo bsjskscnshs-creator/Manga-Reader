@@ -10,13 +10,17 @@ object AppConstants {
 }
 
 object SupabaseConfig {
+    const val DEFAULT_URL = "https://ijgotsdyqtmijmikniif.supabase.co"
     const val OAUTH_SCHEME = "mymanga"
     const val OAUTH_HOST = "auth-callback"
     const val OAUTH_REDIRECT_URI = "mymanga://auth-callback"
 
-    val url: String = BuildConfig.SUPABASE_URL.trim().trimEnd('/').ifBlank {
-        "https://ijgotsdyqtmijmikniif.supabase.co"
+    val url: String = try {
+        BuildConfig.SUPABASE_URL.trim().trimEnd('/').ifBlank { DEFAULT_URL }
+    } catch (_: Throwable) {
+        DEFAULT_URL
     }
+
     val anonKey: String
         get() = try {
             BuildConfig.SUPABASE_ANON_KEY.trim()
@@ -34,29 +38,52 @@ object SupabaseConfig {
             anonKey != "null" &&
             (isPublishableKey || anonKey.length >= 20)
 
-    fun buildGoogleOAuthUrl(): String {
-        val parsed = "$url/auth/v1/authorize".toHttpUrlOrNull()?.newBuilder()
+    /**
+     * Builds the Supabase Google OAuth authorize URL compatible with both Implicit and PKCE (S256) flows.
+     * Always passes redirect_to=mymanga://auth-callback and prompt=select_account so users can pick any account.
+     */
+    fun buildGoogleOAuthUrl(codeChallenge: String? = null): String {
+        val builder = "$url/auth/v1/authorize".toHttpUrlOrNull()?.newBuilder()
             ?.addQueryParameter("provider", "google")
             ?.addQueryParameter("redirect_to", OAUTH_REDIRECT_URI)
-            ?.build()
-        return parsed?.toString()
-            ?: "$url/auth/v1/authorize?provider=google&redirect_to=mymanga%3A%2F%2Fauth-callback"
+            ?.addQueryParameter("prompt", "select_account")
+        if (builder != null) {
+            if (!codeChallenge.isNullOrBlank()) {
+                builder.addQueryParameter("code_challenge", codeChallenge)
+                builder.addQueryParameter("code_challenge_method", "s256")
+            }
+            return builder.build().toString()
+        }
+        val base = "$url/auth/v1/authorize?provider=google&redirect_to=mymanga%3A%2F%2Fauth-callback&prompt=select_account"
+        return if (!codeChallenge.isNullOrBlank()) {
+            "$base&code_challenge=$codeChallenge&code_challenge_method=s256"
+        } else base
     }
 }
 
 object GoogleAuthConfig {
+    /** Public OAuth 2.0 Web Client ID (NOT a client secret — safe fallback when env var is unset). */
+    const val DEFAULT_WEB_CLIENT_ID =
+        "512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com"
+
     val webClientId: String
-        get() = try {
-            BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
-        } catch (_: Throwable) {
-            ""
+        get() {
+            val fromBuildConfig = try {
+                BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            return if (isValidWebClientId(fromBuildConfig)) fromBuildConfig else DEFAULT_WEB_CLIENT_ID
         }
 
+    fun isValidWebClientId(value: String): Boolean =
+        value.isNotBlank() &&
+            !value.startsWith("MY_") &&
+            value != "null" &&
+            value.endsWith(".apps.googleusercontent.com")
+
     val isConfigured: Boolean
-        get() = webClientId.isNotBlank() &&
-            !webClientId.startsWith("MY_") &&
-            webClientId != "null" &&
-            webClientId.endsWith(".apps.googleusercontent.com")
+        get() = isValidWebClientId(webClientId)
 }
 
 /**

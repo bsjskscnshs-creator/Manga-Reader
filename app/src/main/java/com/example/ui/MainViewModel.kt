@@ -1,18 +1,18 @@
 package com.example.ui
 
 import android.app.Activity
-import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppLanguage
 import com.example.core.GoogleAuthConfig
+import com.example.core.GoogleCredentialResult
 import com.example.core.GoogleSignInHelper
 import com.example.core.ReaderMode
 import com.example.core.ReaderSettings
 import com.example.core.StoredSession
-import com.example.core.SupabaseConfig
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterPageEntity
@@ -27,6 +27,7 @@ import com.example.data.local.RatingEntity
 import com.example.data.local.ReadingHistoryEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.SourceEntity
+import com.example.data.importer.MangaDexTag
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,6 +51,7 @@ data class LibraryFilter(
     val categorySlug: String? = null,
     val status: String? = null,
     val contentType: String? = null, // null | manga | novel
+    val originCountry: String? = null, // null | JP | KR | CN
     val sort: LibrarySort = LibrarySort.LATEST,
     val pageLimit: Int = 20
 )
@@ -123,6 +125,18 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     private val _isSessionLoaded = MutableStateFlow(false)
     val isSessionLoaded: StateFlow<Boolean> = _isSessionLoaded.asStateFlow()
+
+    private val _mangaDexTags = MutableStateFlow<List<MangaDexTag>>(emptyList())
+    val mangaDexTags: StateFlow<List<MangaDexTag>> = _mangaDexTags.asStateFlow()
+
+    private val _isLoadingPages = MutableStateFlow(false)
+    val isLoadingPages: StateFlow<Boolean> = _isLoadingPages.asStateFlow()
+
+    private val _pagesError = MutableStateFlow<String?>(null)
+    val pagesError: StateFlow<String?> = _pagesError.asStateFlow()
+
+    private val _isSyncingChapters = MutableStateFlow(false)
+    val isSyncingChapters: StateFlow<Boolean> = _isSyncingChapters.asStateFlow()
 
     private var lastOAuthLaunchMs: Long = 0L
 
@@ -220,6 +234,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun selectContentTypeFilter(type: String?) {
         _libraryFilter.value = _libraryFilter.value.copy(contentType = type, pageLimit = 20)
+    }
+
+    fun selectOriginCountryFilter(origin: String?) {
+        _libraryFilter.value = _libraryFilter.value.copy(originCountry = origin, pageLimit = 20)
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -339,42 +357,69 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     fun signInWithGoogle(activity: Activity) {
         if (_isBusy.value) return
         _authError.value = null
-        if (GoogleAuthConfig.isConfigured) {
-            viewModelScope.launch {
-                _isBusy.value = true
-                GoogleSignInHelper.requestGoogleIdToken(activity)
-                    .onSuccess { outcome ->
-                        repository.signInWithGoogle(outcome.idToken, outcome.rawNonce)
-                            .onSuccess {
-                                val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
-                                _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
-                            }
-                            .onFailure {
-                                val msg = it.message ?: "تعذر إتمام الدخول عبر Google في Supabase."
-                                _authError.value = msg
-                                _uiMessage.value = msg
-                            }
+        if (!GoogleAuthConfig.isConfigured) {
+            signInWithGoogleBrowser(activity)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (val credResult = GoogleSignInHelper.requestGoogleIdToken(activity)) {
+                is GoogleCredentialResult.Success -> {
+                    repository.signInWithGoogle(credResult.idToken, credResult.rawNonce)
+                        .onSuccess {
+                            val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
+                            _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
+                        }
+                        .onFailure { err ->
+                            val msg = err.message ?: "تعذر إتمام الدخول عبر Google في Supabase."
+                            Log.e(GoogleSignInHelper.LOG_TAG, "Supabase signInWithGoogle failed: $msg", err)
+                            _authError.value = msg
+                            _uiMessage.value = msg
+                        }
+                    _isBusy.value = false
+                }
+                is GoogleCredentialResult.Cancelled -> {
+                    Log.i(GoogleSignInHelper.LOG_TAG, "User cancelled Google picker | detail=${credResult.detail}")
+                    _uiMessage.value = "تم إلغاء اختيار حساب Google."
+                    _isBusy.value = false
+                }
+                is GoogleCredentialResult.TechnicalFailure -> {
+                    Log.e(
+                        GoogleSignInHelper.LOG_TAG,
+                        "Credential Manager TechnicalFailure | ${credResult.exceptionType} | ${credResult.errorType} | ${credResult.rawMessage}"
+                    )
+                    _authError.value = credResult.arabicMessage
+                    _uiMessage.value = credResult.arabicMessage
+                    _isBusy.value = false
+                    if (credResult.shouldFallbackToOAuth) {
+                        launchGoogleOAuthCustomTab(activity)
                     }
-                    .onFailure {
-                        val msg = it.message ?: "تعذر اختيار حساب Google."
-                        _authError.value = msg
-                        _uiMessage.value = msg
-                    }
-                _isBusy.value = false
+                }
             }
-        } else {
-            val now = System.currentTimeMillis()
-            if (now - lastOAuthLaunchMs < 1500L) return
-            lastOAuthLaunchMs = now
-            // Optional GOOGLE_WEB_CLIENT_ID not set — launch Supabase Google OAuth browser flow with deep-link callback
-            try {
-                val oauthIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SupabaseConfig.buildGoogleOAuthUrl()))
-                activity.startActivity(oauthIntent)
-            } catch (t: Throwable) {
-                val msg = t.message ?: "تعذر فتح متصفح تسجيل الدخول عبر Google."
-                _authError.value = msg
-                _uiMessage.value = msg
-            }
+        }
+    }
+
+    /**
+     * Explicit Chrome Custom Tabs OAuth sign-in using Supabase PKCE S256 (independent of APK SHA-1).
+     */
+    fun signInWithGoogleBrowser(activity: Activity) {
+        if (_isBusy.value) return
+        _authError.value = null
+        launchGoogleOAuthCustomTab(activity)
+    }
+
+    private fun launchGoogleOAuthCustomTab(activity: Activity) {
+        val now = System.currentTimeMillis()
+        if (now - lastOAuthLaunchMs < 1500L) return
+        lastOAuthLaunchMs = now
+        viewModelScope.launch {
+            val oauthUrl = repository.prepareGoogleOAuthUrl()
+            GoogleSignInHelper.launchCustomTabOAuth(activity, oauthUrl)
+                .onFailure { err ->
+                    val msg = "تعذر فتح المتصفح لتسجيل الدخول عبر Google: ${err.message.orEmpty()}"
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
         }
     }
 
@@ -514,6 +559,89 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             val preset = repository.addGutendexNovelsPreset()
             _uiMessage.value = "✓ ${preset.name}"
+        }
+    }
+
+    fun addMangaDexPreset() {
+        viewModelScope.launch {
+            val preset = repository.addMangaDexPreset()
+            _uiMessage.value = "✓ ${preset.name}"
+        }
+    }
+
+    fun loadMangaDexTags() {
+        if (_mangaDexTags.value.isNotEmpty()) return
+        viewModelScope.launch {
+            repository.fetchMangaDexTags().onSuccess { tags ->
+                _mangaDexTags.value = tags
+            }
+        }
+    }
+
+    fun bulkImportFromMangaDex(
+        query: String,
+        originalLanguages: List<String>,
+        tagIds: List<String>,
+        statuses: List<String>,
+        sort: String,
+        limit: Int,
+        offset: Int,
+        publishImmediately: Boolean
+    ) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val job = repository.bulkImportFromMangaDex(
+                query = query,
+                originalLanguages = originalLanguages,
+                tagIds = tagIds,
+                statuses = statuses,
+                sort = sort,
+                limit = limit,
+                offset = offset,
+                publishImmediately = publishImmediately
+            )
+            _isBusy.value = false
+            _uiMessage.value = when (job.status) {
+                "completed" -> if (publishImmediately) {
+                    "✓ MangaDex: ${job.itemsQueued} · ${job.duplicatesSkipped} skipped"
+                } else {
+                    "✓ ${job.itemsQueued} pending · ${job.duplicatesSkipped} skipped"
+                }
+                "partial" -> "${job.itemsQueued} imported · ${job.errorMessage.orEmpty()}"
+                else -> "✗ ${job.errorMessage ?: "MangaDex import failed"}"
+            }
+        }
+    }
+
+    fun syncChaptersForManga(manga: MangaEntity, silentIfNone: Boolean = false) {
+        if (_isSyncingChapters.value) return
+        viewModelScope.launch {
+            _isSyncingChapters.value = true
+            repository.syncChaptersForManga(manga)
+                .onSuccess { added ->
+                    if (!silentIfNone || added > 0) {
+                        _uiMessage.value = if (added > 0) "✓ +$added" else "✓"
+                    }
+                }
+                .onFailure { err ->
+                    if (!silentIfNone) {
+                        _uiMessage.value = "✗ ${err.message ?: "Chapter sync failed"}"
+                    }
+                }
+            _isSyncingChapters.value = false
+        }
+    }
+
+    fun loadChapterPagesIfNeeded(chapterId: String, forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _isLoadingPages.value = true
+            _pagesError.value = null
+            repository.ensureChapterPagesLoaded(chapterId, forceRefresh)
+                .onFailure { err ->
+                    _pagesError.value = err.message ?: "Failed to load chapter pages"
+                }
+            _isLoadingPages.value = false
         }
     }
 

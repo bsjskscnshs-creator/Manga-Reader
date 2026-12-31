@@ -26,14 +26,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import coil.compose.AsyncImage
 import com.example.core.LocalAppStrings
 import com.example.core.UrlSecurityValidator
+import com.example.data.importer.MangaDexTag
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
 import com.example.data.local.PendingContentEntity
 import com.example.data.local.SourceEntity
+import com.example.ui.components.StatusBadge
+import com.example.ui.theme.AuroraCyan
+import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElevatedObsidian
+import com.example.ui.theme.StatusCrimson
+import com.example.ui.theme.StatusEmerald
 import java.util.UUID
 
 @Composable
@@ -51,6 +70,7 @@ fun MangaEditorDialog(
     var coverUrl by remember { mutableStateOf(existing?.coverUrl.orEmpty()) }
     var status by remember { mutableStateOf(existing?.status ?: "ongoing") }
     var contentType by remember { mutableStateOf(existing?.contentType ?: "manga") }
+    var originCountry by remember { mutableStateOf(existing?.originCountry.orEmpty()) }
     var isFeatured by remember { mutableStateOf(existing?.isFeatured ?: false) }
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -89,6 +109,17 @@ fun MangaEditorDialog(
                         FilterChip(selected = status == k, onClick = { status = k }, label = { Text(l) })
                     }
                 }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val origins = listOf(
+                        "" to strings.filterAll,
+                        "JP" to strings.originMangaJp,
+                        "KR" to strings.originManhwaKr,
+                        "CN" to strings.originManhuaCn
+                    )
+                    items(origins) { (k, l) ->
+                        FilterChip(selected = originCountry == k, onClick = { originCountry = k }, label = { Text(l) })
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = isFeatured, onCheckedChange = { isFeatured = it })
                     Text("Featured Banner")
@@ -108,6 +139,13 @@ fun MangaEditorDialog(
                         coverUrl = coverUrl.trim(),
                         status = status,
                         contentType = contentType,
+                        originCountry = originCountry,
+                        originalLanguage = when (originCountry) {
+                            "JP" -> "ja"
+                            "KR" -> "ko"
+                            "CN" -> "zh"
+                            else -> existing?.originalLanguage.orEmpty()
+                        },
                         approvalStatus = "approved",
                         isFeatured = isFeatured
                     )
@@ -350,5 +388,245 @@ fun AddCategoryDialog(
             ) { Text(strings.save) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } }
+    )
+}
+
+@Composable
+fun MangaDexBulkImportDialog(
+    availableTags: List<MangaDexTag>,
+    onDismiss: () -> Unit,
+    onImport: (
+        query: String,
+        originalLanguages: List<String>,
+        tagIds: List<String>,
+        statuses: List<String>,
+        sort: String,
+        limit: Int,
+        offset: Int,
+        publishImmediately: Boolean
+    ) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var query by remember { mutableStateOf("") }
+    var selectedOrigin by remember { mutableStateOf<String?>(null) } // null | ja | ko | zh
+    var selectedStatus by remember { mutableStateOf<String?>(null) }
+    var selectedSort by remember { mutableStateOf("followedCount") }
+    var selectedTagIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchSizeStr by remember { mutableStateOf("20") }
+    var offsetStr by remember { mutableStateOf("0") }
+    var publishImmediately by remember { mutableStateOf(true) }
+
+    val genreTags = remember(availableTags) {
+        availableTags.filter { it.group == "genre" }.take(24)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ElevatedObsidian,
+        title = { Text(strings.bulkImportMangaDex) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(strings.mangadexAttribution, style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text(strings.importQueryHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("mdx_import_query")
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val origins = listOf(
+                        null to strings.filterAll,
+                        "ja" to strings.originMangaJp,
+                        "ko" to strings.originManhwaKr,
+                        "zh" to strings.originManhuaCn
+                    )
+                    items(origins) { (code, label) ->
+                        FilterChip(
+                            selected = selectedOrigin == code,
+                            onClick = { selectedOrigin = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val statuses = listOf(
+                        null to strings.filterAll,
+                        "ongoing" to strings.filterOngoing,
+                        "completed" to strings.filterCompleted,
+                        "hiatus" to strings.filterHiatus
+                    )
+                    items(statuses) { (code, label) ->
+                        FilterChip(
+                            selected = selectedStatus == code,
+                            onClick = { selectedStatus = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val sorts = listOf(
+                        "followedCount" to strings.sortMostRead,
+                        "latestUploadedChapter" to strings.sortLatest,
+                        "rating" to strings.sortTopRated
+                    )
+                    items(sorts) { (code, label) ->
+                        FilterChip(
+                            selected = selectedSort == code,
+                            onClick = { selectedSort = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                if (genreTags.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(genreTags, key = { it.id }) { tag ->
+                            val isSel = tag.id in selectedTagIds
+                            FilterChip(
+                                selected = isSel,
+                                onClick = {
+                                    selectedTagIds = if (isSel) selectedTagIds - tag.id else selectedTagIds + tag.id
+                                },
+                                label = { Text(tag.nameEn) }
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = batchSizeStr,
+                        onValueChange = { batchSizeStr = it.filter(Char::isDigit).take(2) },
+                        label = { Text(strings.batchSize) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = offsetStr,
+                        onValueChange = { offsetStr = it.filter(Char::isDigit).take(5) },
+                        label = { Text(strings.offsetLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
+                    Text(strings.publishImmediately, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                onClick = {
+                    val langs = when (selectedOrigin) {
+                        "zh" -> listOf("zh", "zh-hk")
+                        null -> emptyList()
+                        else -> listOf(selectedOrigin!!)
+                    }
+                    val sts = if (selectedStatus != null) listOf(selectedStatus!!) else emptyList()
+                    val limit = (batchSizeStr.toIntOrNull() ?: 20).coerceIn(1, 50)
+                    val offset = (offsetStr.toIntOrNull() ?: 0).coerceAtLeast(0)
+                    onImport(
+                        query.trim(),
+                        langs,
+                        selectedTagIds.toList(),
+                        sts,
+                        selectedSort,
+                        limit,
+                        offset,
+                        publishImmediately
+                    )
+                },
+                modifier = Modifier.testTag("mdx_confirm_import_btn")
+            ) { Text(strings.importNow) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } }
+    )
+}
+
+@Composable
+fun PreviewPendingDialog(
+    item: PendingContentEntity,
+    onDismiss: () -> Unit,
+    onApprove: () -> Unit,
+    onReject: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val originLabel = when (item.originCountry.uppercase()) {
+        "JP" -> strings.originMangaJp
+        "KR" -> strings.originManhwaKr
+        "CN" -> strings.originManhuaCn
+        else -> ""
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ElevatedObsidian,
+        title = { Text(item.title, maxLines = 2) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (item.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = item.coverUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (originLabel.isNotEmpty()) StatusBadge(originLabel, AuroraCyan)
+                    StatusBadge(item.workStatus.uppercase(), ElectricViolet)
+                }
+                if (item.titleAlt.isNotBlank()) {
+                    Text(item.titleAlt, style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
+                }
+                if (item.author.isNotBlank()) {
+                    Text("${strings.author}: ${item.author}", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (item.artist.isNotBlank() && item.artist != item.author) {
+                    Text("${strings.artist}: ${item.artist}", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (item.categoriesText.isNotBlank()) {
+                    Text(item.categoriesText, style = MaterialTheme.typography.labelSmall, color = StatusEmerald)
+                }
+                if (item.description.isNotBlank()) {
+                    Text(item.description, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (item.licenseNote.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(item.licenseNote, style = MaterialTheme.typography.labelSmall, color = AuroraCyan.copy(alpha = 0.8f))
+                }
+            }
+        },
+        confirmButton = {
+            if (item.status == "pending") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onReject) {
+                        Text(strings.reject, color = StatusCrimson)
+                    }
+                    Button(
+                        onClick = onApprove,
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusEmerald)
+                    ) {
+                        Text(strings.approve)
+                    }
+                }
+            } else {
+                TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            }
+        },
+        dismissButton = {
+            if (item.status == "pending") {
+                TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            }
+        }
     )
 }

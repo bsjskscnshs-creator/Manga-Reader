@@ -61,6 +61,8 @@ data class SourceEntity(
     indices = [
         Index(value = ["approvalStatus"]),
         Index(value = ["status"]),
+        Index(value = ["originCountry"]),
+        Index(value = ["contentType"]),
         Index(value = ["viewsCount"]),
         Index(value = ["ratingAvg"]),
         Index(value = ["sourceId", "externalId"], unique = true)
@@ -78,6 +80,8 @@ data class MangaEntity(
     val categoriesCsv: String = "",
     val status: String = "ongoing", // ongoing | completed | hiatus | cancelled
     val contentType: String = "manga", // manga | novel
+    val originCountry: String = "", // JP | KR | CN | ""
+    val originalLanguage: String = "", // ja | ko | zh | zh-hk | ""
     val approvalStatus: String = "approved", // pending | approved | rejected | failed
     val isFeatured: Boolean = false,
     val ratingAvg: Float = 0f,
@@ -102,7 +106,10 @@ data class MangaEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["mangaId", "chapterNumber"])]
+    indices = [
+        Index(value = ["mangaId", "chapterNumber"]),
+        Index(value = ["sourceId", "externalId"])
+    ]
 )
 data class ChapterEntity(
     @PrimaryKey val id: String,
@@ -116,6 +123,8 @@ data class ChapterEntity(
     val approvalStatus: String = "approved",
     val sourceId: String? = null,
     val externalId: String? = null,
+    val externalUrl: String = "",
+    val pagesFetchedAt: Long = 0L,
     val publishedAt: Long = System.currentTimeMillis()
 )
 
@@ -223,11 +232,15 @@ data class PendingContentEntity(
     val externalId: String,
     val contentType: String = "manga",
     val title: String,
+    val titleAlt: String = "",
     val description: String = "",
     val coverUrl: String = "",
     val author: String = "",
     val artist: String = "",
     val categoriesText: String = "",
+    val originCountry: String = "", // JP | KR | CN | ""
+    val originalLanguage: String = "", // ja | ko | zh | zh-hk | ""
+    val workStatus: String = "ongoing", // ongoing | completed | hiatus | cancelled
     val licenseNote: String = "",
     val pageUrlsCsv: String = "", // newline-separated HTTPS URLs
     val bodyText: String = "", // optional text content for novels

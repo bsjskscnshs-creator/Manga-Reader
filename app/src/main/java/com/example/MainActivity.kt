@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -58,6 +59,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.core.GoogleSignInHelper
 import com.example.core.LocalAppStrings
 import com.example.core.SupabaseConfig
 import com.example.ui.MainViewModel
@@ -136,6 +138,10 @@ class MainActivity : ComponentActivity() {
     private fun captureOAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == SupabaseConfig.OAUTH_SCHEME && data.host == SupabaseConfig.OAUTH_HOST) {
+            Log.i(
+                GoogleSignInHelper.LOG_TAG,
+                "MainActivity captured OAuth deep link | scheme=${data.scheme} | host=${data.host}"
+            )
             pendingOAuthUri.value = data
         }
     }
@@ -306,6 +312,10 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                     viewModel.selectCategoryFilter(slug)
                                     navigateTab(Routes.LIBRARY)
                                 },
+                                onOpenLibraryWithOrigin = { origin ->
+                                    viewModel.selectOriginCountryFilter(origin)
+                                    navigateTab(Routes.LIBRARY)
+                                },
                                 onOpenAdminSources = { navigateTab(Routes.admin(3)) }
                             )
                         }
@@ -322,6 +332,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 onCategorySelect = viewModel::selectCategoryFilter,
                                 onStatusSelect = viewModel::selectStatusFilter,
                                 onContentTypeSelect = viewModel::selectContentTypeFilter,
+                                onOriginSelect = viewModel::selectOriginCountryFilter,
                                 onSortSelect = viewModel::selectSort,
                                 onLoadMore = viewModel::loadMoreLibrary,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
@@ -379,6 +390,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
                                 onGoogleSignIn = viewModel::signInWithGoogle,
+                                onGoogleBrowserSignIn = viewModel::signInWithGoogleBrowser,
                                 onSignUp = viewModel::signUp,
                                 onResetPassword = viewModel::resetPassword,
                                 onSignOut = viewModel::signOut,

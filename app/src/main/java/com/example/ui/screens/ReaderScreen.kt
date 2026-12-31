@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -109,6 +111,12 @@ fun ReaderScreen(
     val chapters by viewModel.observeChapters(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
     val pages by viewModel.observePages(chapterId).collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by viewModel.readerSettings.collectAsStateWithLifecycle()
+    val isLoadingPages by viewModel.isLoadingPages.collectAsStateWithLifecycle()
+    val pagesError by viewModel.pagesError.collectAsStateWithLifecycle()
+
+    LaunchedEffect(chapterId) {
+        viewModel.loadChapterPagesIfNeeded(chapterId)
+    }
 
     val currentChapter = remember(chapters, chapterId) { chapters.firstOrNull { it.id == chapterId } }
     val ascendingChapters = remember(chapters) { chapters.sortedBy { it.chapterNumber } }
@@ -202,6 +210,21 @@ fun ReaderScreen(
                     )
                 }
             }
+        } else if (pages.isEmpty() && isLoadingPages) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { showChrome = !showChrome },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = ElectricViolet)
+                    Text(strings.loadingPages, color = AuroraCyan)
+                }
+            }
         } else if (pages.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -209,7 +232,23 @@ fun ReaderScreen(
                     .clickable { showChrome = !showChrome },
                 contentAlignment = Alignment.Center
             ) {
-                Text(strings.noPagesAvailable, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Text(
+                        text = pagesError ?: strings.noPagesAvailable,
+                        color = if (pagesError != null) StatusAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { viewModel.loadChapterPagesIfNeeded(chapterId, forceRefresh = true) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                        modifier = Modifier.testTag("reader_retry_pages_btn")
+                    ) {
+                        Text(strings.retry)
+                    }
+                }
             }
         } else {
             when (settings.mode) {

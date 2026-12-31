@@ -67,6 +67,7 @@ fun LibraryScreen(
     onCategorySelect: (String?) -> Unit,
     onStatusSelect: (String?) -> Unit,
     onContentTypeSelect: (String?) -> Unit,
+    onOriginSelect: (String?) -> Unit,
     onSortSelect: (LibrarySort) -> Unit,
     onLoadMore: () -> Unit,
     onOpenManga: (String) -> Unit,
@@ -80,6 +81,7 @@ fun LibraryScreen(
         val matched = mangaList.filter { m ->
             val queryOk = q.isEmpty() ||
                 m.title.lowercase().contains(q) ||
+                m.titleAlt.lowercase().contains(q) ||
                 m.author.lowercase().contains(q) ||
                 m.artist.lowercase().contains(q) ||
                 m.categoriesCsv.lowercase().contains(q)
@@ -87,7 +89,9 @@ fun LibraryScreen(
                 m.categoriesCsv.lowercase().contains(filter.categorySlug.lowercase())
             val statusOk = filter.status.isNullOrBlank() || m.status == filter.status
             val typeOk = filter.contentType.isNullOrBlank() || m.contentType == filter.contentType
-            queryOk && catOk && statusOk && typeOk
+            val originOk = filter.originCountry.isNullOrBlank() ||
+                m.originCountry.equals(filter.originCountry, ignoreCase = true)
+            queryOk && catOk && statusOk && typeOk && originOk
         }
         when (filter.sort) {
             LibrarySort.LATEST -> matched.sortedByDescending { it.updatedAt }
@@ -165,6 +169,29 @@ fun LibraryScreen(
                             containerColor = ElevatedObsidian
                         ),
                         modifier = Modifier.testTag("library_type_${code ?: "all"}")
+                    )
+                }
+            }
+
+            // Origin / Country filter chips (All / Manga JP / Manhwa KR / Manhua CN)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val origins = listOf(
+                    null to strings.filterAll,
+                    "JP" to strings.originMangaJp,
+                    "KR" to strings.originManhwaKr,
+                    "CN" to strings.originManhuaCn
+                )
+                items(origins) { (code, label) ->
+                    FilterChip(
+                        selected = filter.originCountry == code,
+                        onClick = { onOriginSelect(code) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SapphireBlue,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = ElevatedObsidian
+                        ),
+                        modifier = Modifier.testTag("library_origin_${code ?: "all"}")
                     )
                 }
             }

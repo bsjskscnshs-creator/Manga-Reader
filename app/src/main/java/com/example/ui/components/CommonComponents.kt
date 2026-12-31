@@ -256,6 +256,28 @@ fun MangaCoverCard(
                         .align(Alignment.BottomStart)
                         .padding(8.dp)
                 )
+
+                val originFlag = when (manga.originCountry.uppercase()) {
+                    "JP" -> "🇯🇵"
+                    "KR" -> "🇰🇷"
+                    "CN" -> "🇨🇳"
+                    else -> ""
+                }
+                if (originFlag.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ObsidianBlack.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = originFlag,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             Column(modifier = Modifier.padding(10.dp)) {

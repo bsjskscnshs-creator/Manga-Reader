@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,6 +102,7 @@ fun MangaDetailScreen(
     val userRating by viewModel.observeUserRating(mangaId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeComments(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle()
 
     var commentText by remember { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
@@ -109,6 +112,14 @@ fun MangaDetailScreen(
     }
 
     val currentManga = manga ?: return
+    val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" || currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
+    val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
+
+    LaunchedEffect(currentManga.id, chapters.size) {
+        if (isMangaDexWork && chapters.isEmpty() && !currentManga.externalId.isNullOrBlank()) {
+            viewModel.syncChaptersForManga(currentManga, silentIfNone = true)
+        }
+    }
     val similar = remember(allManga, currentManga) {
         val cats = currentManga.categoriesCsv.lowercase().split(",").map { it.trim() }.filter { it.isNotBlank() }
         allManga.filter { it.id != currentManga.id }.sortedByDescending { other ->
@@ -183,14 +194,25 @@ fun MangaDetailScreen(
                             .background(ElevatedObsidian)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusBadge(
-                            label = when (currentManga.status) {
-                                "completed" -> strings.filterCompleted
-                                "hiatus" -> strings.filterHiatus
-                                else -> strings.filterOngoing
-                            },
-                            color = if (currentManga.status == "completed") StatusEmerald else SapphireBlue
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            StatusBadge(
+                                label = when (currentManga.status) {
+                                    "completed" -> strings.filterCompleted
+                                    "hiatus" -> strings.filterHiatus
+                                    else -> strings.filterOngoing
+                                },
+                                color = if (currentManga.status == "completed") StatusEmerald else SapphireBlue
+                            )
+                            val originLabel = when (currentManga.originCountry.uppercase()) {
+                                "JP" -> strings.originMangaJp
+                                "KR" -> strings.originManhwaKr
+                                "CN" -> strings.originManhuaCn
+                                else -> ""
+                            }
+                            if (originLabel.isNotEmpty()) {
+                                StatusBadge(label = originLabel, color = AuroraCyan)
+                            }
+                        }
                         Text(
                             text = currentManga.title,
                             style = MaterialTheme.typography.headlineMedium,
@@ -198,6 +220,15 @@ fun MangaDetailScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (currentManga.titleAlt.isNotBlank()) {
+                            Text(
+                                text = currentManga.titleAlt.substringBefore(" | "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (currentManga.author.isNotBlank()) {
                             Text(
                                 text = "${strings.author}: ${currentManga.author}",
@@ -315,6 +346,15 @@ fun MangaDetailScreen(
                     )
                 }
 
+                // Source / License Attribution
+                if (currentManga.licenseNote.isNotBlank()) {
+                    Text(
+                        text = currentManga.licenseNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AuroraCyan.copy(alpha = 0.8f)
+                    )
+                }
+
                 // Interactive Rating Row
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -351,15 +391,46 @@ fun MangaDetailScreen(
 
         // Chapters List
         item {
-            SectionHeader(
-                title = "${strings.chapters} (${chapters.size})",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader(
+                    title = "${strings.chapters} (${chapters.size})",
+                    modifier = Modifier.weight(1f)
+                )
+                if (isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { viewModel.syncChaptersForManga(currentManga) },
+                        enabled = !isSyncingChapters,
+                        border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier.testTag("detail_sync_chapters_btn")
+                    ) {
+                        if (isSyncingChapters) {
+                            CircularProgressIndicator(
+                                color = AuroraCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Sync, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isSyncingChapters) strings.syncingChapters else strings.syncChapters,
+                            color = AuroraCyan
+                        )
+                    }
+                }
+            }
         }
         if (chapters.isEmpty()) {
             item {
                 Text(
-                    text = strings.noChaptersYet,
+                    text = if (isSyncingChapters) strings.syncingChapters else strings.noChaptersYet,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -368,6 +439,9 @@ fun MangaDetailScreen(
         } else {
             items(chapters, key = { it.id }) { ch ->
                 val isLastRead = history?.chapterId == ch.id
+                val pubDate = remember(ch.publishedAt) {
+                    if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
+                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (isLastRead) ElectricViolet.copy(alpha = 0.14f) else ElevatedObsidian,
@@ -383,14 +457,20 @@ fun MangaDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "${strings.chapters} ${MangaRepository.formatChapterNumber(ch.chapterNumber)}${if (ch.title.isNotBlank()) " · ${ch.title}" else ""}",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = if (isLastRead) AuroraCyan else Color.White
+                                color = if (isLastRead) AuroraCyan else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${ch.pagesCount} ${strings.pageLabel}",
+                                text = buildList {
+                                    add("${ch.pagesCount} ${strings.pageLabel}")
+                                    if (ch.language.isNotBlank()) add(ch.language.uppercase())
+                                    if (pubDate.isNotBlank()) add(pubDate)
+                                }.joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

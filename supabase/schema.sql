@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS public.sources (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     base_url TEXT NOT NULL CHECK (base_url ~* '^https://'),
-    adapter_type TEXT NOT NULL DEFAULT 'custom_json' CHECK (adapter_type IN ('internet_archive', 'gutendex', 'custom_json', 'opds_json')),
+    adapter_type TEXT NOT NULL DEFAULT 'custom_json' CHECK (adapter_type IN ('mangadex', 'internet_archive', 'gutendex', 'custom_json', 'opds_json')),
     api_endpoint TEXT NOT NULL,
     auth_header_name TEXT,
     field_mapping JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS public.manga (
     artist TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'ongoing' CHECK (status IN ('ongoing', 'completed', 'hiatus', 'cancelled')),
     content_type TEXT NOT NULL DEFAULT 'manga' CHECK (content_type IN ('manga', 'novel')),
+    origin_country TEXT NOT NULL DEFAULT '',
+    original_language TEXT NOT NULL DEFAULT '',
     approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending', 'approved', 'rejected', 'failed')),
     is_featured BOOLEAN NOT NULL DEFAULT false,
     rating_avg NUMERIC(3,2) NOT NULL DEFAULT 0.00,
@@ -129,6 +131,10 @@ CREATE TABLE IF NOT EXISTS public.manga (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (source_id, external_id)
 );
+
+-- Safe migrations for existing deployments
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS origin_country TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS original_language TEXT NOT NULL DEFAULT '';
 
 -- ----------------------------------------------------------------------------
 -- 6. MANGA <-> CATEGORIES (Many-to-Many)
@@ -154,10 +160,13 @@ CREATE TABLE IF NOT EXISTS public.chapters (
     approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending', 'approved', 'rejected', 'failed')),
     source_id UUID REFERENCES public.sources(id) ON DELETE SET NULL,
     external_id TEXT,
+    external_url TEXT NOT NULL DEFAULT '',
     published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (manga_id, chapter_number, language)
 );
+
+ALTER TABLE public.chapters ADD COLUMN IF NOT EXISTS external_url TEXT NOT NULL DEFAULT '';
 
 -- ----------------------------------------------------------------------------
 -- 8. CHAPTER PAGES
@@ -264,10 +273,14 @@ CREATE TABLE IF NOT EXISTS public.pending_content (
     external_id TEXT NOT NULL,
     content_type TEXT NOT NULL DEFAULT 'manga' CHECK (content_type IN ('manga', 'chapter')),
     title TEXT NOT NULL,
+    title_alt TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     cover_url TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     artist TEXT NOT NULL DEFAULT '',
+    origin_country TEXT NOT NULL DEFAULT '',
+    original_language TEXT NOT NULL DEFAULT '',
+    work_status TEXT NOT NULL DEFAULT 'ongoing',
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'failed')),
     raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     page_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -280,6 +293,11 @@ CREATE TABLE IF NOT EXISTS public.pending_content (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (source_id, external_id)
 );
+
+ALTER TABLE public.pending_content ADD COLUMN IF NOT EXISTS title_alt TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.pending_content ADD COLUMN IF NOT EXISTS origin_country TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.pending_content ADD COLUMN IF NOT EXISTS original_language TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.pending_content ADD COLUMN IF NOT EXISTS work_status TEXT NOT NULL DEFAULT 'ongoing';
 
 -- ----------------------------------------------------------------------------
 -- 16. REPORTS (Broken chapters / Missing images / Content issues)
@@ -304,8 +322,12 @@ CREATE INDEX IF NOT EXISTS idx_manga_approval_updated ON public.manga(approval_s
 CREATE INDEX IF NOT EXISTS idx_manga_views ON public.manga(views_count DESC);
 CREATE INDEX IF NOT EXISTS idx_manga_rating ON public.manga(rating_avg DESC);
 CREATE INDEX IF NOT EXISTS idx_manga_status ON public.manga(status);
+CREATE INDEX IF NOT EXISTS idx_manga_origin_country ON public.manga(origin_country);
+CREATE INDEX IF NOT EXISTS idx_manga_content_type ON public.manga(content_type);
 CREATE INDEX IF NOT EXISTS idx_manga_title ON public.manga(title);
+CREATE INDEX IF NOT EXISTS idx_manga_title_alt ON public.manga(title_alt);
 CREATE INDEX IF NOT EXISTS idx_chapters_manga ON public.chapters(manga_id, chapter_number DESC);
+CREATE INDEX IF NOT EXISTS idx_chapters_external ON public.chapters(source_id, external_id);
 CREATE INDEX IF NOT EXISTS idx_chapter_pages_chapter ON public.chapter_pages(chapter_id, page_number ASC);
 CREATE INDEX IF NOT EXISTS idx_favorites_user ON public.favorites(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_history_user ON public.reading_history(user_id, updated_at DESC);

@@ -61,6 +61,7 @@ class PreferencesManager(private val context: Context) {
         val DISPLAY_NAME = stringPreferencesKey("sb_display_name")
         val AVATAR_URL = stringPreferencesKey("sb_avatar_url")
         val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
+        val PKCE_VERIFIER = stringPreferencesKey("sb_pkce_verifier")
     }
 
     val language: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
@@ -135,6 +136,23 @@ class PreferencesManager(private val context: Context) {
             prefs.remove(Keys.DISPLAY_NAME)
             prefs.remove(Keys.AVATAR_URL)
             prefs.remove(Keys.IS_ADMIN)
+            prefs.remove(Keys.PKCE_VERIFIER)
         }
+    }
+
+    suspend fun savePendingPkceVerifier(verifier: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PKCE_VERIFIER] = verifier
+        }
+    }
+
+    suspend fun consumePendingPkceVerifier(): String {
+        val verifier = context.dataStore.data.first()[Keys.PKCE_VERIFIER].orEmpty()
+        if (verifier.isNotEmpty()) {
+            context.dataStore.edit { prefs ->
+                prefs.remove(Keys.PKCE_VERIFIER)
+            }
+        }
+        return verifier
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +92,7 @@ fun ProfileScreen(
     onRetrySync: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onGoogleSignIn: (Activity) -> Unit,
+    onGoogleBrowserSignIn: (Activity) -> Unit,
     onSignUp: (String, String, String, String) -> Unit,
     onResetPassword: (String, String) -> Unit,
     onSignOut: () -> Unit,
@@ -269,6 +271,37 @@ fun ProfileScreen(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(strings.signInWithGoogle, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                formError = null
+                                onClearAuthError()
+                                if (activity == null) {
+                                    formError = "تعذر فتح المتصفح لتسجيل الدخول."
+                                } else {
+                                    onGoogleBrowserSignIn(activity)
+                                }
+                            },
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, SapphireBlue.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("google_oauth_browser_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when (currentLang) {
+                                    AppLanguage.AR -> "المتابعة عبر المتصفح (Chrome OAuth)"
+                                    AppLanguage.FR -> "Continuer via le navigateur (Chrome)"
+                                    AppLanguage.EN -> "Continue with Browser (Chrome OAuth)"
+                                },
+                                color = AuroraCyan,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
 
                         Row(

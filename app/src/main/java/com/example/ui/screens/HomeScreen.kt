@@ -94,6 +94,7 @@ fun HomeScreen(
     onOpenManga: (String) -> Unit,
     onOpenReader: (String, String, Int) -> Unit,
     onOpenLibraryWithCategory: (String?) -> Unit,
+    onOpenLibraryWithOrigin: (String?) -> Unit = {},
     onOpenAdminSources: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -266,6 +267,38 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        // Origin Quick Filters (Manga JP / Manhwa KR / Manhua CN)
+        item {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val origins = listOf(
+                    null to strings.filterAll,
+                    "JP" to strings.originMangaJp,
+                    "KR" to strings.originManhwaKr,
+                    "CN" to strings.originManhuaCn
+                )
+                items(origins) { (code, label) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onOpenLibraryWithOrigin(code) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = ElevatedObsidian,
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = SapphireBlue.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.testTag("home_origin_${code ?: "all"}")
+                    )
                 }
             }
         }

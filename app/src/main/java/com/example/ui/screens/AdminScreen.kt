@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PostAdd
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,8 +135,11 @@ fun AdminScreen(
     var addingChapterForMangaId by remember { mutableStateOf<String?>(null) }
     var showAddSource by remember { mutableStateOf(false) }
     var editingPending by remember { mutableStateOf<PendingContentEntity?>(null) }
+    var previewingPending by remember { mutableStateOf<PendingContentEntity?>(null) }
     var rejectingPending by remember { mutableStateOf<PendingContentEntity?>(null) }
     var showAddCategory by remember { mutableStateOf(false) }
+    var showBulkMangaDex by remember { mutableStateOf(false) }
+    val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle()
 
     val tabs = listOf(
         strings.adminOverview,
@@ -202,21 +208,35 @@ fun AdminScreen(
                         }
                     }
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { showAddManga = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                                modifier = Modifier.weight(1f).testTag("admin_quick_add_manga")
+                                onClick = {
+                                    viewModel.loadMangaDexTags()
+                                    showBulkMangaDex = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AuroraCyan),
+                                modifier = Modifier.fillMaxWidth().testTag("admin_quick_mangadex_bulk")
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(strings.addManga)
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = ObsidianBlack)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.bulkImportMangaDex, color = ObsidianBlack, fontWeight = FontWeight.Bold)
                             }
-                            OutlinedButton(
-                                onClick = { selectedTab = 3 },
-                                modifier = Modifier.weight(1f).testTag("admin_quick_sources")
-                            ) {
-                                Text(strings.adminSources)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { showAddManga = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                    modifier = Modifier.weight(1f).testTag("admin_quick_add_manga")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.addManga)
+                                }
+                                OutlinedButton(
+                                    onClick = { selectedTab = 3 },
+                                    modifier = Modifier.weight(1f).testTag("admin_quick_sources")
+                                ) {
+                                    Text(strings.adminSources)
+                                }
                             }
                         }
                     }
@@ -254,7 +274,18 @@ fun AdminScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(m.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${m.chaptersCount} ${strings.chapters} · ${m.status}", style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
+                                    val flag = when (m.originCountry.uppercase()) {
+                                        "JP" -> " 🇯🇵"
+                                        "KR" -> " 🇰🇷"
+                                        "CN" -> " 🇨🇳"
+                                        else -> ""
+                                    }
+                                    Text("${m.chaptersCount} ${strings.chapters} · ${m.status}$flag", style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
+                                }
+                                if (m.sourceId == "src-mangadex-global" || m.licenseNote.contains("MangaDex", ignoreCase = true)) {
+                                    IconButton(onClick = { viewModel.syncChaptersForManga(m) }) {
+                                        Icon(Icons.Rounded.Sync, contentDescription = strings.syncChapters, tint = AuroraCyan)
+                                    }
                                 }
                                 IconButton(onClick = { addingChapterForMangaId = m.id }) {
                                     Icon(Icons.Rounded.PostAdd, contentDescription = strings.addChapter, tint = StatusEmerald)
@@ -337,14 +368,24 @@ fun AdminScreen(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(strings.approve, maxLines = 1)
                                             }
-                                            OutlinedButton(onClick = { editingPending = item }) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = strings.editManga, modifier = Modifier.size(16.dp))
+                                            OutlinedButton(
+                                                onClick = { previewingPending = item },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Visibility, contentDescription = strings.previewItem, tint = AuroraCyan, modifier = Modifier.size(18.dp))
+                                            }
+                                            OutlinedButton(
+                                                onClick = { editingPending = item },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = strings.editManga, modifier = Modifier.size(18.dp))
                                             }
                                             OutlinedButton(
                                                 onClick = { rejectingPending = item },
-                                                border = BorderStroke(1.dp, StatusCrimson)
+                                                border = BorderStroke(1.dp, StatusCrimson),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                             ) {
-                                                Icon(Icons.Rounded.Close, contentDescription = strings.reject, tint = StatusCrimson, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.Close, contentDescription = strings.reject, tint = StatusCrimson, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     } else {
@@ -365,6 +406,27 @@ fun AdminScreen(
                 3 -> {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.loadMangaDexTags()
+                                    showBulkMangaDex = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AuroraCyan),
+                                modifier = Modifier.fillMaxWidth().testTag("open_mangadex_bulk_btn")
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = ObsidianBlack)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.bulkImportMangaDex, color = ObsidianBlack, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.addMangaDexPreset() },
+                                border = BorderStroke(1.dp, AuroraCyan),
+                                modifier = Modifier.fillMaxWidth().testTag("add_mangadex_preset_btn")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = AuroraCyan)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.addMangaDexPreset, color = AuroraCyan)
+                            }
                             Button(
                                 onClick = { viewModel.addInternetArchivePreset() },
                                 colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
@@ -618,6 +680,33 @@ fun AdminScreen(
             onSave = {
                 viewModel.saveCategory(it)
                 showAddCategory = false
+            }
+        )
+    }
+
+    if (showBulkMangaDex) {
+        MangaDexBulkImportDialog(
+            availableTags = mangaDexTags,
+            onDismiss = { showBulkMangaDex = false },
+            onImport = { query, langs, tagIds, sts, sort, limit, offset, publishNow ->
+                viewModel.bulkImportFromMangaDex(query, langs, tagIds, sts, sort, limit, offset, publishNow)
+                showBulkMangaDex = false
+                selectedTab = if (publishNow) 1 else 2
+            }
+        )
+    }
+
+    previewingPending?.let { item ->
+        PreviewPendingDialog(
+            item = item,
+            onDismiss = { previewingPending = null },
+            onApprove = {
+                viewModel.approvePending(item)
+                previewingPending = null
+            },
+            onReject = {
+                previewingPending = null
+                rejectingPending = item
             }
         )
     }

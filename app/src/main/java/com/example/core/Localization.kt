@@ -180,7 +180,21 @@ data class AppStrings(
     val developerAddContent: String,
     val novelBodyLabel: String,
     val syncNow: String,
-    val syncingComplete: String
+    val syncingComplete: String,
+    val originMangaJp: String,
+    val originManhwaKr: String,
+    val originManhuaCn: String,
+    val addMangaDexPreset: String,
+    val bulkImportMangaDex: String,
+    val syncChapters: String,
+    val syncingChapters: String,
+    val loadingPages: String,
+    val previewItem: String,
+    val publishImmediately: String,
+    val batchSize: String,
+    val offsetLabel: String,
+    val importQueryHint: String,
+    val mangadexAttribution: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -341,7 +355,21 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         developerAddContent = "إضافة مانغا / رواية",
         novelBodyLabel = "نص الفصل (للروايات)",
         syncNow = "مزامنة الآن",
-        syncingComplete = "تم التحديث والمزامنة"
+        syncingComplete = "تم التحديث والمزامنة",
+        originMangaJp = "مانغا 🇯🇵",
+        originManhwaKr = "مانهوا 🇰🇷",
+        originManhuaCn = "مانها 🇨🇳",
+        addMangaDexPreset = "إضافة مصدر MangaDex العالمي (مانغا / مانهوا / مانها)",
+        bulkImportMangaDex = "استيراد جماعي من MangaDex",
+        syncChapters = "تحديث الفصول",
+        syncingChapters = "جارٍ تحديث الفصول...",
+        loadingPages = "جارٍ تحميل صفحات الفصل...",
+        previewItem = "معاينة",
+        publishImmediately = "نشر مباشرة مع جلب الفصول الحقيقية",
+        batchSize = "عدد الأعمال",
+        offsetLabel = "الإزاحة (Offset)",
+        importQueryHint = "بحث بالاسم (اختياري، اتركه فارغاً لجلب الأشهر)",
+        mangadexAttribution = "المصدر: MangaDex API v5 — بيانات وفصول حقيقية"
     )
 
     AppLanguage.EN -> AppStrings(
@@ -501,7 +529,21 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         developerAddContent = "Add Manga / Novel",
         novelBodyLabel = "Chapter Text (for novels)",
         syncNow = "Sync Now",
-        syncingComplete = "Sync complete"
+        syncingComplete = "Sync complete",
+        originMangaJp = "Manga 🇯🇵",
+        originManhwaKr = "Manhwa 🇰🇷",
+        originManhuaCn = "Manhua 🇨🇳",
+        addMangaDexPreset = "Add MangaDex Global (Manga / Manhwa / Manhua)",
+        bulkImportMangaDex = "Bulk Import from MangaDex",
+        syncChapters = "Sync Chapters",
+        syncingChapters = "Syncing chapters...",
+        loadingPages = "Loading chapter pages...",
+        previewItem = "Preview",
+        publishImmediately = "Publish directly & fetch real chapters",
+        batchSize = "Batch count",
+        offsetLabel = "Offset",
+        importQueryHint = "Search title (optional, empty fetches most popular)",
+        mangadexAttribution = "Source: MangaDex API v5 — real metadata & chapters"
     )
 
     AppLanguage.FR -> AppStrings(
@@ -661,7 +703,21 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         developerAddContent = "Ajouter Manga / Roman",
         novelBodyLabel = "Texte du chapitre (romans)",
         syncNow = "Synchroniser",
-        syncingComplete = "Synchronisation terminée"
+        syncingComplete = "Synchronisation terminée",
+        originMangaJp = "Manga 🇯🇵",
+        originManhwaKr = "Manhwa 🇰🇷",
+        originManhuaCn = "Manhua 🇨🇳",
+        addMangaDexPreset = "Ajouter MangaDex Global (Manga / Manhwa / Manhua)",
+        bulkImportMangaDex = "Import massif MangaDex",
+        syncChapters = "Mettre à jour chapitres",
+        syncingChapters = "Synchronisation...",
+        loadingPages = "Chargement des pages...",
+        previewItem = "Aperçu",
+        publishImmediately = "Publier directement avec chapitres réels",
+        batchSize = "Nombre",
+        offsetLabel = "Décalage",
+        importQueryHint = "Titre (optionnel, vide = plus populaires)",
+        mangadexAttribution = "Source : MangaDex API v5 — contenu réel"
     )
 }
 

@@ -14,8 +14,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Generate debug keystore for all expected paths
+      - name: Restore or generate debug keystore for stable SHA-1
         run: |
+          if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64 for consistent SHA-1..."
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
           PATHS=(
             "Manga-Reader/debug.keystore"
             "app/debug.keystore"
@@ -32,15 +36,23 @@ jobs:
             if [[ "$p" != /* ]]; then
               mkdir -p "$(dirname "$p")"
               if [ ! -f "$p" ]; then
-                keytool -genkeypair -v \
-                  -keystore "$p" \
-                  -alias androiddebugkey \
-                  -keyalg RSA -keysize 2048 -validity 10000 \
-                  -storepass android -keypass android \
-                  -dname "CN=Android Debug,O=Android,C=US"
+                if [ -f "debug.keystore" ]; then
+                  cp debug.keystore "$p"
+                else
+                  keytool -genkeypair -v \
+                    -keystore "$p" \
+                    -alias androiddebugkey \
+                    -keyalg RSA -keysize 2048 -validity 10000 \
+                    -storepass android -keypass android \
+                    -dname "CN=Android Debug,O=Android,C=US"
+                fi
               fi
             fi
           done
+          if [ -f "debug.keystore" ]; then
+            echo "=== Signing SHA-1 for Google Cloud Console (Android OAuth Client) ==="
+            keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
+          fi
       - name: Write runtime .env from GitHub Actions Secrets
         env:
           SECRET_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -48,10 +60,11 @@ jobs:
           SECRET_GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
           RESOLVED_URL="${SECRET_SUPABASE_URL:-https://ijgotsdyqtmijmikniif.supabase.co}"
+          RESOLVED_GOOGLE_ID="${SECRET_GOOGLE_WEB_CLIENT_ID:-512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com}"
           {
             echo "SUPABASE_URL=${RESOLVED_URL}"
             echo "SUPABASE_ANON_KEY=${SECRET_SUPABASE_ANON_KEY}"
-            echo "GOOGLE_WEB_CLIENT_ID=${SECRET_GOOGLE_WEB_CLIENT_ID}"
+            echo "GOOGLE_WEB_CLIENT_ID=${RESOLVED_GOOGLE_ID}"
           } > .env
       - name: Validate Supabase secret presence
         env:
@@ -66,7 +79,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://ijgotsdyqtmijmikniif.supabase.co' }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID || '512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com' }}
         run: ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:

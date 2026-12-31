@@ -1,0 +1,515 @@
+package com.example.data.importer
+
+import com.example.core.UrlSecurityValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+data class MangaDexTag(
+    val id: String,
+    val nameEn: String,
+    val group: String
+)
+
+data class MangaDexMangaDto(
+    val externalId: String,
+    val title: String,
+    val altTitles: List<String>,
+    val description: String,
+    val coverUrl: String,
+    val bannerUrl: String,
+    val author: String,
+    val artist: String,
+    val tags: List<String>,
+    val status: String,
+    val originalLanguage: String,
+    val originCountry: String,
+    val year: Int?
+)
+
+data class MangaDexSearchResult(
+    val items: List<MangaDexMangaDto>,
+    val total: Int,
+    val offset: Int,
+    val limit: Int
+)
+
+data class MangaDexChapterDto(
+    val externalId: String,
+    val chapterNumber: Double,
+    val title: String,
+    val language: String,
+    val pagesCount: Int,
+    val externalUrl: String,
+    val publishedAt: Long,
+    val scanlationGroup: String = ""
+)
+
+data class MangaDexAtHomeResult(
+    val baseUrl: String,
+    val hash: String,
+    val dataUrls: List<String>,
+    val dataSaverUrls: List<String>
+)
+
+/**
+ * Official public MangaDex API v5 client.
+ * - No API key required.
+ * - Supports Japanese Manga (ja), Korean Manhwa (ko), Chinese Manhua (zh/zh-hk).
+ * - Fetches real multilingual metadata, covers, tags, chapters, and dynamic @Home image URLs.
+ * - Enforces rate-limit courtesy, retry with backoff on HTTP 429/5xx, and HTTPS validation.
+ */
+class MangaDexClient(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val resolveHostCheck: Boolean = true,
+    private val minRequestIntervalMs: Long = 220L
+) {
+    @Volatile
+    private var lastRequestAtMs: Long = 0L
+
+    suspend fun fetchTags(): Result<List<MangaDexTag>> = withContext(Dispatchers.IO) {
+        executeGetJson("$API_BASE_URL/manga/tag").map { raw ->
+            parseTagsResponse(raw)
+        }
+    }
+
+    suspend fun searchManga(
+        query: String = "",
+        originalLanguages: List<String> = emptyList(),
+        includedTagIds: List<String> = emptyList(),
+        statuses: List<String> = emptyList(),
+        sort: String = "followedCount", // followedCount | latestUploadedChapter | rating | createdAt
+        limit: Int = 20,
+        offset: Int = 0
+    ): Result<MangaDexSearchResult> = withContext(Dispatchers.IO) {
+        val base = "$API_BASE_URL/manga".toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex URL"))
+        val safeLimit = limit.coerceIn(1, 50)
+        val safeOffset = offset.coerceAtLeast(0)
+        val builder = base.newBuilder()
+            .addQueryParameter("limit", safeLimit.toString())
+            .addQueryParameter("offset", safeOffset.toString())
+            .addQueryParameter("includes[]", "cover_art")
+            .addQueryParameter("includes[]", "author")
+            .addQueryParameter("includes[]", "artist")
+            .addQueryParameter("contentRating[]", "safe")
+            .addQueryParameter("contentRating[]", "suggestive")
+            .addQueryParameter("hasAvailableChapters", "true")
+
+        val orderKey = when (sort) {
+            "latestUploadedChapter", "latest" -> "order[latestUploadedChapter]"
+            "rating" -> "order[rating]"
+            "createdAt" -> "order[createdAt]"
+            else -> "order[followedCount]"
+        }
+        builder.addQueryParameter(orderKey, "desc")
+
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            builder.addQueryParameter("title", trimmed)
+        }
+        originalLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
+            builder.addQueryParameter("originalLanguage[]", lang)
+        }
+        includedTagIds.map { it.trim() }.filter { it.isNotBlank() }.forEach { tagId ->
+            builder.addQueryParameter("includedTags[]", tagId)
+        }
+        statuses.map { it.trim().lowercase() }.filter { it in setOf("ongoing", "completed", "hiatus", "cancelled") }.forEach { st ->
+            builder.addQueryParameter("status[]", st)
+        }
+
+        executeGetJson(builder.build().toString()).map { raw ->
+            parseMangaSearchResponse(raw)
+        }
+    }
+
+    suspend fun fetchChapters(
+        mangaExternalId: String,
+        translatedLanguages: List<String> = listOf("ar", "en"),
+        limit: Int = 100,
+        offset: Int = 0
+    ): Result<List<MangaDexChapterDto>> = withContext(Dispatchers.IO) {
+        val cleanId = mangaExternalId.trim()
+        if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex ID"))
+        val base = "$API_BASE_URL/manga/$cleanId/feed".toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex feed URL"))
+        val builder = base.newBuilder()
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
+            .addQueryParameter("order[chapter]", "desc")
+            .addQueryParameter("includes[]", "scanlation_group")
+            .addQueryParameter("contentRating[]", "safe")
+            .addQueryParameter("contentRating[]", "suggestive")
+            .addQueryParameter("includeEmptyPages", "0")
+            .addQueryParameter("includeExternalUrl", "0")
+
+        translatedLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
+            builder.addQueryParameter("translatedLanguage[]", lang)
+        }
+
+        executeGetJson(builder.build().toString()).map { raw ->
+            parseChaptersFeedResponse(raw)
+        }
+    }
+
+    suspend fun fetchChapterPages(
+        chapterExternalId: String,
+        preferDataSaver: Boolean = true
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleanId = chapterExternalId.trim()
+        if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex chapter ID"))
+        executeGetJson("$API_BASE_URL/at-home/server/$cleanId").mapCatching { raw ->
+            val result = parseAtHomeResponse(raw)
+            val chosen = if (preferDataSaver && result.dataSaverUrls.isNotEmpty()) {
+                result.dataSaverUrls
+            } else {
+                result.dataUrls
+            }
+            if (chosen.isEmpty()) {
+                throw IllegalStateException("MangaDex returned no hosted pages for chapter $cleanId")
+            }
+            chosen
+        }
+    }
+
+    private suspend fun executeGetJson(url: String): Result<String> {
+        val safe = if (resolveHostCheck) {
+            UrlSecurityValidator.isResolvedHostSafe(url)
+        } else {
+            UrlSecurityValidator.isSafeHttpsUrl(url)
+        }
+        if (!safe) {
+            return Result.failure(SecurityException("Blocked unsafe URL (must be public HTTPS)"))
+        }
+
+        var attempt = 0
+        var lastError: Throwable? = null
+        while (attempt < MAX_RETRIES) {
+            attempt++
+            throttle()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return Result.success(body)
+                    }
+                    val retryable = resp.code == 429 || resp.code in 500..504
+                    if (retryable && attempt < MAX_RETRIES) {
+                        val retryAfterSec = resp.header("Retry-After")?.toLongOrNull() ?: 0L
+                        val waitMs = if (retryAfterSec > 0) {
+                            (retryAfterSec * 1000L).coerceIn(500L, 5000L)
+                        } else {
+                            (attempt * 700L).coerceAtMost(3000L)
+                        }
+                        delay(waitMs)
+                    } else {
+                        return Result.failure(
+                            IllegalStateException("MangaDex HTTP ${resp.code}: ${resp.message.ifBlank { "Request failed" }}")
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < MAX_RETRIES) {
+                    delay(attempt * 500L)
+                }
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("MangaDex request failed"))
+    }
+
+    private suspend fun throttle() {
+        if (minRequestIntervalMs <= 0L) return
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastRequestAtMs
+        if (elapsed < minRequestIntervalMs) {
+            delay(minRequestIntervalMs - elapsed)
+        }
+        lastRequestAtMs = System.currentTimeMillis()
+    }
+
+    companion object {
+        const val API_BASE_URL = "https://api.mangadex.org"
+        const val UPLOADS_BASE_URL = "https://uploads.mangadex.org"
+        const val USER_AGENT = "MY-MANGA-Android/1.0"
+        const val ATTRIBUTION_NOTE = "MangaDex API v5 (public metadata & hosted chapters)"
+        private const val MAX_RETRIES = 3
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+
+        fun mapLanguageToCountry(originalLanguage: String): String = when (originalLanguage.trim().lowercase()) {
+            "ja" -> "JP"
+            "ko" -> "KR"
+            "zh", "zh-hk", "zh-ro" -> "CN"
+            else -> ""
+        }
+
+        fun parseTagsResponse(raw: String): List<MangaDexTag> {
+            val data = JSONObject(raw).optJSONArray("data") ?: return emptyList()
+            val out = mutableListOf<MangaDexTag>()
+            for (i in 0 until data.length()) {
+                val obj = data.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val attrs = obj.optJSONObject("attributes") ?: continue
+                val nameEn = attrs.optJSONObject("name")?.optString("en").orEmpty().trim()
+                val group = attrs.optString("group").trim()
+                if (id.isNotBlank() && nameEn.isNotBlank()) {
+                    out.add(MangaDexTag(id = id, nameEn = nameEn, group = group))
+                }
+            }
+            return out.sortedWith(compareBy({ it.group != "genre" }, { it.nameEn }))
+        }
+
+        fun parseMangaSearchResponse(raw: String): MangaDexSearchResult {
+            val root = JSONObject(raw)
+            val total = root.optInt("total", 0)
+            val offset = root.optInt("offset", 0)
+            val limit = root.optInt("limit", 20)
+            val data = root.optJSONArray("data") ?: return MangaDexSearchResult(emptyList(), total, offset, limit)
+            val items = mutableListOf<MangaDexMangaDto>()
+            for (i in 0 until data.length()) {
+                val obj = data.optJSONObject(i) ?: continue
+                parseMangaObject(obj)?.let { items.add(it) }
+            }
+            return MangaDexSearchResult(items = items, total = total, offset = offset, limit = limit)
+        }
+
+        fun parseMangaObject(obj: JSONObject): MangaDexMangaDto? {
+            val id = obj.optString("id").trim()
+            if (id.isBlank()) return null
+            val attrs = obj.optJSONObject("attributes") ?: return null
+            val titleObj = attrs.optJSONObject("title")
+            val primaryTitle = pickLocalizedText(titleObj, listOf("ar", "en", "ja-ro", "ko-ro", "zh-ro"))
+            val altTitlesList = extractAltTitles(titleObj, attrs.optJSONArray("altTitles"))
+            val resolvedTitle = primaryTitle.ifBlank { altTitlesList.firstOrNull().orEmpty() }
+            if (resolvedTitle.isBlank()) return null
+
+            val description = pickLocalizedText(attrs.optJSONObject("description"), listOf("ar", "en", "fr"))
+                .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1") // strip markdown links cleanly
+                .trim()
+
+            val originalLanguage = attrs.optString("originalLanguage").trim().lowercase()
+            val originCountry = mapLanguageToCountry(originalLanguage)
+            val status = attrs.optString("status").trim().lowercase().let {
+                if (it in setOf("ongoing", "completed", "hiatus", "cancelled")) it else "ongoing"
+            }
+            val year = if (attrs.isNull("year")) null else attrs.optInt("year")
+
+            val tagsArr = attrs.optJSONArray("tags") ?: JSONArray()
+            val tags = buildList {
+                for (t in 0 until tagsArr.length()) {
+                    val tagAttrs = tagsArr.optJSONObject(t)?.optJSONObject("attributes") ?: continue
+                    val nameEn = tagAttrs.optJSONObject("name")?.optString("en").orEmpty().trim()
+                    if (nameEn.isNotBlank()) add(nameEn)
+                }
+            }.distinct().take(8)
+
+            val rels = obj.optJSONArray("relationships") ?: JSONArray()
+            var coverFileName = ""
+            val authors = mutableListOf<String>()
+            val artists = mutableListOf<String>()
+            for (r in 0 until rels.length()) {
+                val rel = rels.optJSONObject(r) ?: continue
+                val type = rel.optString("type")
+                val relAttrs = rel.optJSONObject("attributes") ?: continue
+                when (type) {
+                    "cover_art" -> if (coverFileName.isBlank()) {
+                        coverFileName = relAttrs.optString("fileName").trim()
+                    }
+                    "author" -> relAttrs.optString("name").trim().takeIf { it.isNotBlank() }?.let { authors.add(it) }
+                    "artist" -> relAttrs.optString("name").trim().takeIf { it.isNotBlank() }?.let { artists.add(it) }
+                }
+            }
+
+            val coverUrl = if (coverFileName.isNotBlank()) {
+                "$UPLOADS_BASE_URL/covers/$id/$coverFileName.512.jpg"
+            } else {
+                ""
+            }
+            val bannerUrl = if (coverFileName.isNotBlank()) {
+                "$UPLOADS_BASE_URL/covers/$id/$coverFileName"
+            } else {
+                ""
+            }
+
+            return MangaDexMangaDto(
+                externalId = id,
+                title = resolvedTitle,
+                altTitles = altTitlesList.filter { !it.equals(resolvedTitle, ignoreCase = true) }.distinct().take(12),
+                description = description,
+                coverUrl = coverUrl,
+                bannerUrl = bannerUrl,
+                author = authors.distinct().joinToString(", "),
+                artist = artists.distinct().joinToString(", "),
+                tags = tags,
+                status = status,
+                originalLanguage = originalLanguage,
+                originCountry = originCountry,
+                year = year
+            )
+        }
+
+        fun parseChaptersFeedResponse(raw: String): List<MangaDexChapterDto> {
+            val data = JSONObject(raw).optJSONArray("data") ?: return emptyList()
+            val parsed = mutableListOf<MangaDexChapterDto>()
+            for (i in 0 until data.length()) {
+                val obj = data.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                if (id.isBlank()) continue
+                val attrs = obj.optJSONObject("attributes") ?: continue
+                val pages = attrs.optInt("pages", 0)
+                val externalUrl = if (attrs.isNull("externalUrl")) "" else attrs.optString("externalUrl").trim()
+                // Skip external-only licensed redirects and empty chapters — never fabricate pages
+                if (pages <= 0 || externalUrl.isNotBlank()) continue
+
+                val chNumStr = if (attrs.isNull("chapter")) "" else attrs.optString("chapter").trim()
+                val chapterNumber = chNumStr.toDoubleOrNull() ?: 0.0
+                val title = if (attrs.isNull("title")) "" else attrs.optString("title").trim()
+                val language = attrs.optString("translatedLanguage", "en").trim().lowercase()
+                val publishedStr = attrs.optString("publishAt").ifBlank { attrs.optString("readableAt") }
+                val publishedAt = parseIsoUtcMillis(publishedStr)
+
+                val rels = obj.optJSONArray("relationships") ?: JSONArray()
+                var groupName = ""
+                for (r in 0 until rels.length()) {
+                    val rel = rels.optJSONObject(r) ?: continue
+                    if (rel.optString("type") == "scanlation_group") {
+                        groupName = rel.optJSONObject("attributes")?.optString("name").orEmpty().trim()
+                        if (groupName.isNotBlank()) break
+                    }
+                }
+
+                parsed.add(
+                    MangaDexChapterDto(
+                        externalId = id,
+                        chapterNumber = chapterNumber,
+                        title = title,
+                        language = language,
+                        pagesCount = pages,
+                        externalUrl = externalUrl,
+                        publishedAt = publishedAt,
+                        scanlationGroup = groupName
+                    )
+                )
+            }
+
+            // Deduplicate identical (chapterNumber, language) keeping the release with most pages
+            return parsed
+                .groupBy { "${it.chapterNumber}_${it.language}" }
+                .values
+                .map { group -> group.maxBy { it.pagesCount } }
+                .sortedWith(compareByDescending<MangaDexChapterDto> { it.chapterNumber }.thenBy { if (it.language == "ar") 0 else 1 })
+        }
+
+        fun parseAtHomeResponse(raw: String): MangaDexAtHomeResult {
+            val root = JSONObject(raw)
+            val baseUrl = root.optString("baseUrl").trim().trimEnd('/')
+            if (!UrlSecurityValidator.isSafeHttpsUrl(baseUrl)) {
+                throw SecurityException("Unsafe MangaDex @Home baseUrl")
+            }
+            val chapter = root.optJSONObject("chapter") ?: JSONObject()
+            val hash = chapter.optString("hash").trim()
+            if (hash.isBlank()) {
+                return MangaDexAtHomeResult(baseUrl, "", emptyList(), emptyList())
+            }
+            val dataArr = chapter.optJSONArray("data") ?: JSONArray()
+            val dataSaverArr = chapter.optJSONArray("dataSaver") ?: JSONArray()
+            val dataUrls = buildList {
+                for (i in 0 until dataArr.length()) {
+                    val file = dataArr.optString(i).trim()
+                    if (file.isNotBlank()) add("$baseUrl/data/$hash/$file")
+                }
+            }
+            val dataSaverUrls = buildList {
+                for (i in 0 until dataSaverArr.length()) {
+                    val file = dataSaverArr.optString(i).trim()
+                    if (file.isNotBlank()) add("$baseUrl/data-saver/$hash/$file")
+                }
+            }
+            return MangaDexAtHomeResult(
+                baseUrl = baseUrl,
+                hash = hash,
+                dataUrls = dataUrls,
+                dataSaverUrls = dataSaverUrls
+            )
+        }
+
+        private fun pickLocalizedText(obj: JSONObject?, priority: List<String>): String {
+            if (obj == null || obj.length() == 0) return ""
+            for (lang in priority) {
+                val v = obj.optString(lang).trim()
+                if (v.isNotBlank()) return v
+            }
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k).trim()
+                if (v.isNotBlank()) return v
+            }
+            return ""
+        }
+
+        private fun extractAltTitles(titleObj: JSONObject?, altArray: JSONArray?): List<String> {
+            val list = mutableListOf<String>()
+            if (titleObj != null) {
+                val keys = titleObj.keys()
+                while (keys.hasNext()) {
+                    val v = titleObj.optString(keys.next()).trim()
+                    if (v.isNotBlank()) list.add(v)
+                }
+            }
+            if (altArray != null) {
+                for (i in 0 until altArray.length()) {
+                    val entry = altArray.optJSONObject(i) ?: continue
+                    val keys = entry.keys()
+                    while (keys.hasNext()) {
+                        val v = entry.optString(keys.next()).trim()
+                        if (v.isNotBlank()) list.add(v)
+                    }
+                }
+            }
+            return list.distinct()
+        }
+
+        private fun parseIsoUtcMillis(value: String): Long {
+            if (value.isBlank()) return System.currentTimeMillis()
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ssX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss+00:00"
+            )
+            for (pattern in patterns) {
+                try {
+                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    val parsed = sdf.parse(value)
+                    if (parsed != null) return parsed.time
+                } catch (_: Throwable) {
+                    // try next pattern
+                }
+            }
+            return System.currentTimeMillis()
+        }
+    }
+}

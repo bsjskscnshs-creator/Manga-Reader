@@ -2,10 +2,13 @@ package com.example.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import com.example.core.GoogleSignInHelper
 import com.example.core.PreferencesManager
 import com.example.core.StoredSession
 import com.example.core.SupabaseConfig
 import com.example.core.UrlSecurityValidator
+import com.example.data.importer.MangaDexTag
 import com.example.data.importer.SourceImporterEngine
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
@@ -105,11 +108,16 @@ class MangaRepository(
             CategoryEntity("cat-action", "action", "أكشن", "Action", "Action", "", 1),
             CategoryEntity("cat-adventure", "adventure", "مغامرة", "Adventure", "Aventure", "", 2),
             CategoryEntity("cat-fantasy", "fantasy", "خيال", "Fantasy", "Fantaisie", "", 3),
-            CategoryEntity("cat-scifi", "sci-fi", "خيال علمي", "Sci-Fi", "Science-Fiction", "", 4),
-            CategoryEntity("cat-mystery", "mystery", "غموض", "Mystery", "Mystère", "", 5),
-            CategoryEntity("cat-drama", "drama", "دراما", "Drama", "Drame", "", 6),
-            CategoryEntity("cat-comedy", "comedy", "كوميديا", "Comedy", "Comédie", "", 7),
-            CategoryEntity("cat-historical", "historical", "تاريخي", "Historical", "Historique", "", 8)
+            CategoryEntity("cat-romance", "romance", "رومانسية", "Romance", "Romance", "", 4),
+            CategoryEntity("cat-comedy", "comedy", "كوميديا", "Comedy", "Comédie", "", 5),
+            CategoryEntity("cat-horror", "horror", "رعب", "Horror", "Horreur", "", 6),
+            CategoryEntity("cat-drama", "drama", "دراما", "Drama", "Drame", "", 7),
+            CategoryEntity("cat-mystery", "mystery", "غموض", "Mystery", "Mystère", "", 8),
+            CategoryEntity("cat-martial-arts", "martial arts", "فنون قتالية", "Martial Arts", "Arts Martiaux", "", 9),
+            CategoryEntity("cat-isekai", "isekai", "إيسيكاي", "Isekai", "Isekai", "", 10),
+            CategoryEntity("cat-scifi", "sci-fi", "خيال علمي", "Sci-Fi", "Science-Fiction", "", 11),
+            CategoryEntity("cat-slice-of-life", "slice of life", "شريحة من الحياة", "Slice of Life", "Tranche de Vie", "", 12),
+            CategoryEntity("cat-historical", "historical", "تاريخي", "Historical", "Historique", "", 13)
         )
         categoryDao.upsertAll(defaults)
     }
@@ -445,6 +453,17 @@ class MangaRepository(
         return result.map { auth -> finalizeAuthSession(auth) }
     }
 
+    /**
+     * Generates a PKCE S256 verifier + challenge, stores the verifier securely in DataStore
+     * (surviving Activity death while Chrome Custom Tabs is open), and builds the Supabase Google OAuth URL.
+     */
+    suspend fun prepareGoogleOAuthUrl(): String {
+        val verifier = GoogleSignInHelper.generatePkceVerifier()
+        val challenge = GoogleSignInHelper.generatePkceChallenge(verifier)
+        preferences.savePendingPkceVerifier(verifier)
+        return SupabaseConfig.buildGoogleOAuthUrl(codeChallenge = challenge)
+    }
+
     suspend fun handleOAuthCallback(uri: Uri): Result<StoredSession> {
         val params = linkedMapOf<String, String>()
         listOfNotNull(uri.encodedQuery, uri.encodedFragment).forEach { part ->
@@ -459,23 +478,35 @@ class MangaRepository(
                 }
             }
         }
+        Log.i(
+            GoogleSignInHelper.LOG_TAG,
+            "OAuth callback received | scheme=${uri.scheme} | host=${uri.host} | paramKeys=${params.keys.joinToString(",")}"
+        )
         val errDesc = params["error_description"] ?: params["error"]
         if (!errDesc.isNullOrBlank()) {
+            Log.e(GoogleSignInHelper.LOG_TAG, "OAuth callback returned error: $errDesc")
             val localized = SupabaseErrorTranslator.translateHttpError(400, errDesc, params["error"].orEmpty())
             return Result.failure(Exception(localized))
         }
         val accessToken = params["access_token"].orEmpty()
         val refreshToken = params["refresh_token"].orEmpty()
-        if (accessToken.isBlank()) {
-            val hint = if (!params["code"].isNullOrBlank()) {
-                "تم استلام رمز PKCE بدلاً من رمز الجلسة. فعّل Implicit Flow في Supabase أو أضف GOOGLE_WEB_CLIENT_ID لتسجيل الدخول الأصلي عبر Credential Manager."
-            } else {
-                "لم يكتمل تسجيل الدخول عبر Google (لم يُعثر على رمز الجلسة)."
-            }
-            return Result.failure(Exception(hint))
+        if (accessToken.isNotBlank()) {
+            return supabase.getUserFromAccessToken(accessToken, refreshToken)
+                .map { auth -> finalizeAuthSession(auth) }
         }
-        return supabase.getUserFromAccessToken(accessToken, refreshToken)
-            .map { auth -> finalizeAuthSession(auth) }
+        val authCode = params["code"].orEmpty()
+        if (authCode.isNotBlank()) {
+            val verifier = preferences.consumePendingPkceVerifier()
+            if (verifier.isBlank()) {
+                Log.e(GoogleSignInHelper.LOG_TAG, "PKCE auth code received but saved code_verifier is missing")
+                return Result.failure(
+                    Exception("انتهت جلسة PKCE المؤقتة. يرجى الضغط على تسجيل الدخول بحساب Google مرة أخرى.")
+                )
+            }
+            return supabase.exchangePkceCode(authCode, verifier)
+                .map { auth -> finalizeAuthSession(auth) }
+        }
+        return Result.failure(Exception("لم يكتمل تسجيل الدخول عبر Google (لم يُعثر على رمز الجلسة أو رمز التحقق)."))
     }
 
     suspend fun signUp(email: String, password: String, displayName: String): Result<Boolean> {
@@ -940,6 +971,234 @@ class MangaRepository(
         return preset
     }
 
+    suspend fun addMangaDexPreset(): SourceEntity {
+        val preset = SourceEntity(
+            id = SourceImporterEngine.MANGADEX_SOURCE_ID,
+            name = "MangaDex (Global Manga · Manhwa · Manhua)",
+            baseUrl = SourceImporterEngine.MANGADEX_BASE_URL,
+            adapterType = "mangadex",
+            apiEndpoint = SourceImporterEngine.MANGADEX_SEARCH_URL,
+            scheduleHours = 12,
+            termsConfirmed = true,
+            enabled = true,
+            lastStatus = "idle"
+        )
+        upsertSource(preset)
+        return preset
+    }
+
+    suspend fun ensureMangaDexSource(): SourceEntity {
+        return adminDao.getSourceById(SourceImporterEngine.MANGADEX_SOURCE_ID)
+            ?: addMangaDexPreset()
+    }
+
+    suspend fun fetchMangaDexTags(): Result<List<MangaDexTag>> {
+        return importer.mangaDexClient.fetchTags()
+    }
+
+    /**
+     * Bulk-imports real works from the official MangaDex API v5.
+     * Supports filtering by country/origin languages (ja/ko/zh/zh-hk), genres/tags, status, sort, and batch size.
+     * Never creates mock items or fake covers.
+     */
+    suspend fun bulkImportFromMangaDex(
+        query: String = "",
+        originalLanguages: List<String> = emptyList(),
+        tagIds: List<String> = emptyList(),
+        statuses: List<String> = emptyList(),
+        sort: String = "followedCount",
+        limit: Int = 20,
+        offset: Int = 0,
+        publishImmediately: Boolean = false
+    ): ImportJobEntity {
+        val source = ensureMangaDexSource()
+        val jobId = UUID.randomUUID().toString()
+        val runningJob = ImportJobEntity(
+            id = jobId,
+            sourceId = source.id,
+            sourceName = source.name,
+            status = "running",
+            startedAt = System.currentTimeMillis()
+        )
+        adminDao.upsertImportJob(runningJob)
+
+        val fetchResult = importer.fetchMangaDexPending(
+            source = source,
+            jobId = jobId,
+            query = query,
+            originalLanguages = originalLanguages,
+            tagIds = tagIds,
+            statuses = statuses,
+            sort = sort,
+            limit = limit,
+            offset = offset
+        )
+
+        if (fetchResult.errorMessage != null && fetchResult.fetchedItems.isEmpty()) {
+            val failed = runningJob.copy(
+                status = "failed",
+                errorMessage = fetchResult.errorMessage,
+                finishedAt = System.currentTimeMillis()
+            )
+            adminDao.upsertImportJob(failed)
+            adminDao.upsertSource(source.copy(lastStatus = "error", lastError = fetchResult.errorMessage, lastCheckedAt = System.currentTimeMillis()))
+            return failed
+        }
+
+        var queued = 0
+        var skipped = 0
+        val errors = mutableListOf<String>()
+        for (item in fetchResult.fetchedItems) {
+            val duplicatePending = adminDao.countPendingDuplicate(source.id, item.externalId) > 0
+            val duplicateManga = mangaDao.findBySourceExternal(source.id, item.externalId) != null
+            if (duplicatePending || duplicateManga) {
+                skipped++
+                continue
+            }
+            adminDao.upsertPending(item)
+            if (publishImmediately) {
+                approvePending(item).onFailure { err ->
+                    errors.add("${item.title}: ${err.message}")
+                }
+            }
+            queued++
+        }
+
+        val completed = runningJob.copy(
+            status = if (errors.isEmpty() && fetchResult.errorMessage == null) "completed" else "partial",
+            itemsFetched = fetchResult.fetchedItems.size,
+            itemsQueued = queued,
+            duplicatesSkipped = skipped,
+            errorMessage = (listOfNotNull(fetchResult.errorMessage) + errors).take(3).joinToString(" | ").ifBlank { null },
+            finishedAt = System.currentTimeMillis()
+        )
+        adminDao.upsertImportJob(completed)
+        adminDao.upsertSource(
+            source.copy(
+                lastCheckedAt = System.currentTimeMillis(),
+                lastStatus = "ok",
+                lastError = null
+            )
+        )
+        return completed
+    }
+
+    /**
+     * Fetches and persists real chapters for a MangaDex-backed manga.
+     * Skips external-only / 0-page chapters. Deduplicates by (sourceId, externalId).
+     */
+    suspend fun syncChaptersForManga(manga: MangaEntity): Result<Int> = withContext(Dispatchers.IO) {
+        val externalId = manga.externalId?.trim().orEmpty()
+        val sourceId = manga.sourceId?.trim().orEmpty()
+        if (externalId.isBlank() || !isMangaDexSource(sourceId)) {
+            return@withContext Result.success(0)
+        }
+        val fetched = importer.mangaDexClient.fetchChapters(
+            mangaExternalId = externalId,
+            translatedLanguages = listOf("ar", "en"),
+            limit = 100
+        ).getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+
+        var addedCount = 0
+        val toInsert = mutableListOf<ChapterEntity>()
+        for (dto in fetched) {
+            val existing = chapterDao.findBySourceExternal(sourceId, dto.externalId)
+            if (existing != null) {
+                // Keep cached pages metadata, refresh title/pagesCount if needed
+                continue
+            }
+            val chapterId = "mdx-${dto.externalId}"
+            toInsert.add(
+                ChapterEntity(
+                    id = chapterId,
+                    mangaId = manga.id,
+                    chapterNumber = dto.chapterNumber,
+                    title = dto.title.ifBlank {
+                        if (dto.scanlationGroup.isNotBlank()) dto.scanlationGroup else ""
+                    },
+                    language = dto.language,
+                    pagesCount = dto.pagesCount,
+                    approvalStatus = "approved",
+                    sourceId = sourceId,
+                    externalId = dto.externalId,
+                    externalUrl = dto.externalUrl,
+                    pagesFetchedAt = 0L, // loaded on demand via @Home
+                    publishedAt = dto.publishedAt
+                )
+            )
+            addedCount++
+        }
+        if (toInsert.isNotEmpty()) {
+            chapterDao.upsertAll(toInsert)
+        }
+        val total = chapterDao.countForManga(manga.id)
+        val latestAt = chapterDao.latestPublishedAtForManga(manga.id) ?: System.currentTimeMillis()
+        mangaDao.updateChapterStats(manga.id, total, latestAt, System.currentTimeMillis())
+
+        if (addedCount > 0) {
+            val uid = preferences.getSessionSnapshot().userId.ifBlank { "local" }
+            val fav = activityDao.getFavorite(uid, manga.id)
+            if (fav?.isFollowing == true) {
+                activityDao.upsertNotification(
+                    NotificationEntity(
+                        id = UUID.randomUUID().toString(),
+                        userId = uid,
+                        mangaId = manga.id,
+                        title = manga.title,
+                        body = "+$addedCount new chapter(s)"
+                    )
+                )
+            }
+        }
+        Result.success(addedCount)
+    }
+
+    /**
+     * Dynamically loads (or refreshes expired >12min) real ordered page URLs from MangaDex @Home.
+     * For non-MangaDex chapters, returns persisted pages as-is.
+     */
+    suspend fun ensureChapterPagesLoaded(
+        chapterId: String,
+        forceRefresh: Boolean = false
+    ): Result<List<ChapterPageEntity>> = withContext(Dispatchers.IO) {
+        val chapter = chapterDao.getById(chapterId)
+            ?: return@withContext Result.failure(IllegalStateException("Chapter not found"))
+        val cached = chapterDao.getPages(chapterId)
+        val sourceId = chapter.sourceId.orEmpty()
+        val extId = chapter.externalId.orEmpty()
+        if (!isMangaDexSource(sourceId) || extId.isBlank()) {
+            return@withContext Result.success(cached)
+        }
+        val now = System.currentTimeMillis()
+        val isFresh = cached.isNotEmpty() && !forceRefresh && (now - chapter.pagesFetchedAt) < MANGADEX_AT_HOME_TTL_MS
+        if (isFresh) {
+            return@withContext Result.success(cached)
+        }
+        val urlsResult = importer.mangaDexClient.fetchChapterPages(extId, preferDataSaver = true)
+        return@withContext urlsResult.map { urls ->
+            val pages = urls.mapIndexed { idx, url ->
+                ChapterPageEntity(
+                    id = "${chapter.id}_p${idx + 1}",
+                    chapterId = chapter.id,
+                    pageNumber = idx + 1,
+                    imageUrl = url
+                )
+            }
+            chapterDao.deletePagesForChapter(chapter.id)
+            chapterDao.upsertPages(pages)
+            chapterDao.updatePagesMeta(chapter.id, pages.size, now)
+            pages
+        }
+    }
+
+    private suspend fun isMangaDexSource(sourceId: String): Boolean {
+        if (sourceId.isBlank()) return false
+        if (sourceId == SourceImporterEngine.MANGADEX_SOURCE_ID) return true
+        return adminDao.getSourceById(sourceId)?.adapterType == "mangadex"
+    }
+
     /**
      * Checks all enabled, terms-confirmed sources and queues newly discovered items into Pending.
      * Creates a local notification when new works are found.
@@ -1033,22 +1292,29 @@ class MangaRepository(
     suspend fun updatePending(item: PendingContentEntity) = adminDao.upsertPending(item)
 
     suspend fun approvePending(item: PendingContentEntity): Result<MangaEntity> {
-        val mangaId = item.publishedMangaId ?: UUID.randomUUID().toString()
+        val existingByExt = item.sourceId?.let { srcId ->
+            mangaDao.findBySourceExternal(srcId, item.externalId)
+        }
+        val mangaId = item.publishedMangaId ?: existingByExt?.id ?: UUID.randomUUID().toString()
         val pageUrls = item.pageUrlsCsv.lines().map { it.trim() }.filter { UrlSecurityValidator.isSafeHttpsUrl(it) }
+        val isMangaDex = isMangaDexSource(item.sourceId.orEmpty())
         val manga = MangaEntity(
             id = mangaId,
             title = item.title.trim(),
+            titleAlt = item.titleAlt.trim(),
             description = item.description.trim(),
             coverUrl = item.coverUrl.trim(),
             bannerUrl = item.coverUrl.trim(),
             author = item.author.trim(),
             artist = item.artist.trim(),
             categoriesCsv = item.categoriesText.trim(),
-            status = "completed",
+            status = item.workStatus.ifBlank { "ongoing" },
             contentType = if (item.contentType == "novel") "novel" else "manga",
+            originCountry = item.originCountry.trim(),
+            originalLanguage = item.originalLanguage.trim(),
             approvalStatus = "approved",
             isFeatured = false,
-            chaptersCount = if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) 1 else 0,
+            chaptersCount = if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) 1 else (existingByExt?.chaptersCount ?: 0),
             sourceId = item.sourceId,
             externalId = item.externalId,
             licenseNote = item.licenseNote,
@@ -1056,7 +1322,9 @@ class MangaRepository(
             updatedAt = System.currentTimeMillis()
         )
         upsertManga(manga)
-        if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) {
+        if (isMangaDex) {
+            runCatching { syncChaptersForManga(manga) }
+        } else if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) {
             val chapter = ChapterEntity(
                 id = "${mangaId}_ch1",
                 mangaId = mangaId,
@@ -1079,7 +1347,7 @@ class MangaRepository(
                 rejectionReason = null
             )
         )
-        return Result.success(manga)
+        return Result.success(mangaDao.getMangaById(mangaId) ?: manga)
     }
 
     suspend fun rejectPending(item: PendingContentEntity, reason: String) {
@@ -1105,6 +1373,8 @@ class MangaRepository(
         artist = optString("artist"),
         status = optString("status", "ongoing"),
         contentType = optString("content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
+        originCountry = optString("origin_country"),
+        originalLanguage = optString("original_language"),
         approvalStatus = optString("approval_status", "approved"),
         isFeatured = optBoolean("is_featured", false),
         ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
@@ -1130,6 +1400,8 @@ class MangaRepository(
         .put("artist", artist)
         .put("status", status)
         .put("content_type", contentType)
+        .put("origin_country", originCountry)
+        .put("original_language", originalLanguage)
         .put("approval_status", approvalStatus)
         .put("is_featured", isFeatured)
         .put("license_note", licenseNote)
@@ -1152,6 +1424,9 @@ class MangaRepository(
     }
 
     companion object {
+        // MangaDex @Home image server tokens expire after ~15 minutes; refresh after 12 minutes
+        const val MANGADEX_AT_HOME_TTL_MS = 12 * 60_000L
+
         fun formatChapterNumber(num: Double): String {
             return if (num % 1.0 == 0.0) num.toInt().toString() else num.toString()
         }

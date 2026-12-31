@@ -2,6 +2,8 @@ package com.example.data.remote
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import com.example.core.GoogleSignInHelper
 import com.example.core.SupabaseConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -77,6 +79,9 @@ object SupabaseErrorTranslator {
             combined.contains("provider is not enabled") ||
                 combined.contains("unsupported provider") ->
                 "تسجيل الدخول بحساب Google غير مفعّل حالياً في إعدادات Supabase Auth."
+
+            combined.contains("nonce") ->
+                "فشل التحقق من nonce بين Google وSupabase ($rawMessage). سيتم استخدام تسجيل الدخول عبر المتصفح."
 
             combined.contains("rate limit") ||
                 combined.contains("too many requests") ||
@@ -278,14 +283,18 @@ class SupabaseClient(
                     payload.put("nonce", rawNonce)
                 }
                 val url = "${baseUrl()}/auth/v1/token?grant_type=id_token"
+                Log.i(GoogleSignInHelper.LOG_TAG, "Sending Google ID token to Supabase signInWithIdToken (hasNonce=${!rawNonce.isNullOrBlank()})")
                 val req = baseHeaders(
                     Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
                 ).build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        return@withContext Result.failure(buildHttpFailure(resp.code, body))
+                        val failure = buildHttpFailure(resp.code, body)
+                        Log.e(GoogleSignInHelper.LOG_TAG, "Supabase signInWithIdToken FAILED | HTTP ${resp.code} | ${failure.rawMessage}")
+                        return@withContext Result.failure(failure)
                     }
+                    Log.i(GoogleSignInHelper.LOG_TAG, "Supabase signInWithIdToken SUCCESS | HTTP ${resp.code}")
                     val json = JSONObject(body)
                     Result.success(
                         extractAuthUser(
@@ -296,6 +305,44 @@ class SupabaseClient(
                     )
                 }
             } catch (t: Throwable) {
+                Log.e(GoogleSignInHelper.LOG_TAG, "Supabase signInWithIdToken EXCEPTION | ${t::class.java.name}: ${t.message}", t)
+                Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
+            }
+        }
+
+    /**
+     * Exchanges a Supabase OAuth PKCE authorization code for access_token & refresh_token.
+     */
+    suspend fun exchangePkceCode(authCode: String, codeVerifier: String): Result<AuthResultData> =
+        withContext(Dispatchers.IO) {
+            try {
+                val payload = JSONObject()
+                    .put("auth_code", authCode)
+                    .put("code_verifier", codeVerifier)
+                val url = "${baseUrl()}/auth/v1/token?grant_type=pkce"
+                Log.i(GoogleSignInHelper.LOG_TAG, "Exchanging PKCE auth code with Supabase (verifierLen=${codeVerifier.length})")
+                val req = baseHeaders(
+                    Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
+                ).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val failure = buildHttpFailure(resp.code, body)
+                        Log.e(GoogleSignInHelper.LOG_TAG, "Supabase PKCE exchange FAILED | HTTP ${resp.code} | ${failure.rawMessage}")
+                        return@withContext Result.failure(failure)
+                    }
+                    Log.i(GoogleSignInHelper.LOG_TAG, "Supabase PKCE exchange SUCCESS | HTTP ${resp.code}")
+                    val json = JSONObject(body)
+                    Result.success(
+                        extractAuthUser(
+                            json = json,
+                            accessToken = json.getString("access_token"),
+                            refreshToken = json.optString("refresh_token")
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.e(GoogleSignInHelper.LOG_TAG, "Supabase PKCE exchange EXCEPTION | ${t::class.java.name}: ${t.message}", t)
                 Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
             }
         }
