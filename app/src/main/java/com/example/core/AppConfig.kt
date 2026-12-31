@@ -15,38 +15,84 @@ object SupabaseConfig {
     const val OAUTH_HOST = "auth-callback"
     const val OAUTH_REDIRECT_URI = "mymanga://auth-callback"
 
-    val url: String = try {
-        BuildConfig.SUPABASE_URL.trim().trimEnd('/').ifBlank { DEFAULT_URL }
-    } catch (_: Throwable) {
-        DEFAULT_URL
+    /** Strips accidental whitespace and wrapping quotes from BuildConfig/env strings. */
+    fun cleanConfigValue(raw: String): String {
+        var value = raw.trim()
+        if ((value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) ||
+            (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+        ) {
+            value = value.substring(1, value.length - 1).trim()
+        }
+        return value
     }
 
-    val anonKey: String
+    /** Detects accidental Supabase secret / service_role keys (must NEVER be embedded in client apps). */
+    fun isServiceRoleKey(key: String): Boolean {
+        val cleaned = cleanConfigValue(key)
+        if (cleaned.startsWith("sb_secret_")) return true
+        if (cleaned.startsWith("eyJ") && cleaned.count { it == '.' } >= 2) {
+            return try {
+                val payload = cleaned.split('.')[1]
+                val decoded = String(
+                    android.util.Base64.decode(
+                        payload,
+                        android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                    ),
+                    Charsets.UTF_8
+                )
+                decoded.contains("\"role\"") && decoded.contains("service_role")
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        return false
+    }
+
+    fun isValidAnonKey(rawKey: String): Boolean {
+        val key = cleanConfigValue(rawKey)
+        if (key.isBlank() || key.startsWith("MY_") || key.equals("null", ignoreCase = true)) return false
+        if (isServiceRoleKey(key)) return false
+        return key.startsWith("sb_publishable_") || key.length >= 20
+    }
+
+    val url: String
         get() = try {
-            BuildConfig.SUPABASE_ANON_KEY.trim()
+            val cleaned = cleanConfigValue(BuildConfig.SUPABASE_URL).trimEnd('/')
+            if (cleaned.startsWith("https://")) cleaned else DEFAULT_URL
+        } catch (_: Throwable) {
+            DEFAULT_URL
+        }
+
+    private val rawAnonKeyFromBuildConfig: String
+        get() = try {
+            cleanConfigValue(BuildConfig.SUPABASE_ANON_KEY)
         } catch (_: Throwable) {
             ""
+        }
+
+    val hasServiceRoleKeyConfigured: Boolean
+        get() = isServiceRoleKey(rawAnonKeyFromBuildConfig)
+
+    val anonKey: String
+        get() {
+            val raw = rawAnonKeyFromBuildConfig
+            return if (isServiceRoleKey(raw)) "" else raw
         }
 
     val isPublishableKey: Boolean
         get() = anonKey.startsWith("sb_publishable_")
 
     val isConfigured: Boolean
-        get() = url.startsWith("https://") &&
-            anonKey.isNotBlank() &&
-            !anonKey.startsWith("MY_") &&
-            anonKey != "null" &&
-            (isPublishableKey || anonKey.length >= 20)
+        get() = url.startsWith("https://") && isValidAnonKey(anonKey)
 
     /**
-     * Builds the Supabase Google OAuth authorize URL compatible with both Implicit and PKCE (S256) flows.
-     * Always passes redirect_to=mymanga://auth-callback and prompt=select_account so users can pick any account.
+     * Builds the Supabase Google OAuth authorize URL with only the required parameters
+     * (provider, redirect_to, and optional PKCE S256 challenge) to avoid validation_failed errors.
      */
     fun buildGoogleOAuthUrl(codeChallenge: String? = null): String {
         val builder = "$url/auth/v1/authorize".toHttpUrlOrNull()?.newBuilder()
             ?.addQueryParameter("provider", "google")
             ?.addQueryParameter("redirect_to", OAUTH_REDIRECT_URI)
-            ?.addQueryParameter("prompt", "select_account")
         if (builder != null) {
             if (!codeChallenge.isNullOrBlank()) {
                 builder.addQueryParameter("code_challenge", codeChallenge)
@@ -54,7 +100,7 @@ object SupabaseConfig {
             }
             return builder.build().toString()
         }
-        val base = "$url/auth/v1/authorize?provider=google&redirect_to=mymanga%3A%2F%2Fauth-callback&prompt=select_account"
+        val base = "$url/auth/v1/authorize?provider=google&redirect_to=mymanga%3A%2F%2Fauth-callback"
         return if (!codeChallenge.isNullOrBlank()) {
             "$base&code_challenge=$codeChallenge&code_challenge_method=s256"
         } else base

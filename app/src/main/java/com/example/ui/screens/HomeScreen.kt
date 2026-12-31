@@ -244,7 +244,7 @@ fun HomeScreen(
             }
         }
 
-        // Honest Supabase Config Notice (shown only when SUPABASE_ANON_KEY is absent)
+        // Honest Supabase Config / Connection Notice
         if (syncState is SyncState.Disconnected) {
             item {
                 Card(
@@ -257,12 +257,12 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = strings.supabaseNotConfigured,
+                            text = if (syncState.isMissingKey) strings.supabaseNotConfigured else "تنبيه الاتصال بـ Supabase",
                             style = MaterialTheme.typography.titleMedium,
                             color = StatusAmber
                         )
                         Text(
-                            text = strings.supabaseSetupHint,
+                            text = if (syncState.isMissingKey) strings.supabaseSetupHint else syncState.reason,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

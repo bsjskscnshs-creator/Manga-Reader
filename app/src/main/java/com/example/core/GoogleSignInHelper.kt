@@ -28,6 +28,7 @@ import java.util.UUID
 sealed interface GoogleCredentialResult {
     data class Success(val idToken: String, val rawNonce: String) : GoogleCredentialResult
     data class Cancelled(val detail: String) : GoogleCredentialResult
+    data class NoCredentials(val detail: String) : GoogleCredentialResult
     data class TechnicalFailure(
         val exceptionType: String,
         val errorType: String,
@@ -125,13 +126,9 @@ object GoogleSignInHelper {
             )
         } catch (e: NoCredentialException) {
             val detail = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
-            Log.e(LOG_TAG, "NoCredentialException | type=${e.type} | errorMessage=$detail", e)
-            GoogleCredentialResult.TechnicalFailure(
-                exceptionType = e::class.java.simpleName,
-                errorType = e.type,
-                rawMessage = detail,
-                arabicMessage = "تعذر العثور على بيانات Google صالحة للتطبيق (${detail.ifBlank { e.type }}). جارٍ التحويل إلى المتصفح...",
-                shouldFallbackToOAuth = true
+            Log.w(LOG_TAG, "NoCredentialException | type=${e.type} | errorMessage=$detail", e)
+            GoogleCredentialResult.NoCredentials(
+                detail = detail.ifBlank { "No credentials available" }
             )
         } catch (e: GetCredentialUnsupportedException) {
             val detail = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }

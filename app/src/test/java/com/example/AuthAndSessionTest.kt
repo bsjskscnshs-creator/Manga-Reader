@@ -282,7 +282,7 @@ class AuthAndSessionTest {
         val oauthUrl = SupabaseConfig.buildGoogleOAuthUrl(codeChallenge = challenge)
         assertTrue(oauthUrl.contains("provider=google"))
         assertTrue(oauthUrl.contains("mymanga%3A%2F%2Fauth-callback"))
-        assertTrue(oauthUrl.contains("prompt=select_account"))
+        assertFalse("OAuth URL must not pass extra prompt param", oauthUrl.contains("prompt="))
         assertTrue(oauthUrl.contains("code_challenge_method=s256"))
         assertTrue(oauthUrl.contains("code_challenge="))
     }
@@ -326,5 +326,196 @@ class AuthAndSessionTest {
         )
         assertTrue(msg.contains("nonce"))
         assertTrue(msg.contains("المتصفح"))
+    }
+
+    @Test
+    fun `checkAuthSettings reports disabled google provider with email enabled`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """{"external":{"email":true,"google":false},"disable_signup":false}"""
+        }
+
+        val status = client.checkAuthSettings()
+        assertTrue(status.checked)
+        assertTrue(status.reachable)
+        assertFalse(status.isMissingKey)
+        assertTrue(status.emailEnabled)
+        assertFalse(status.googleEnabled)
+        assertTrue(status.message.contains("غير مفعّل"))
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/settings"))
+    }
+
+    @Test
+    fun `checkAuthSettings reports enabled google provider when server enables it`() = runBlocking {
+        val (client, _) = fakeClient {
+            200 to """{"external":{"email":true,"google":true},"disable_signup":false}"""
+        }
+
+        val status = client.checkAuthSettings()
+        assertTrue(status.checked)
+        assertTrue(status.reachable)
+        assertTrue(status.emailEnabled)
+        assertTrue(status.googleEnabled)
+        assertTrue(status.message.contains("جاهزة"))
+    }
+
+    @Test
+    fun `checkAuthSettings reports missing key when api key is empty`() = runBlocking {
+        val (client, requests) = fakeClient(apiKey = "") {
+            200 to "{}"
+        }
+
+        val status = client.checkAuthSettings()
+        assertTrue(status.checked)
+        assertFalse(status.reachable)
+        assertTrue(status.isMissingKey)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `unsupported provider validation error translates with dashboard guidance`() {
+        val msg = SupabaseErrorTranslator.translateHttpError(
+            httpCode = 400,
+            rawMessage = "Unsupported provider: provider is not enabled",
+            errorCode = "validation_failed"
+        )
+        assertTrue(msg.contains("Google"))
+        assertTrue(msg.contains("Authentication → Providers → Google"))
+        assertTrue(msg.contains("mymanga://auth-callback"))
+    }
+
+    @Test
+    fun `buildGoogleOAuthUrl without challenge keeps only provider and redirect_to`() {
+        val oauthUrl = SupabaseConfig.buildGoogleOAuthUrl(codeChallenge = null)
+        val parsed = Uri.parse(oauthUrl)
+        assertEquals(setOf("provider", "redirect_to"), parsed.queryParameterNames)
+        assertEquals("google", parsed.getQueryParameter("provider"))
+        assertEquals("mymanga://auth-callback", parsed.getQueryParameter("redirect_to"))
+    }
+
+    @Test
+    fun `cleanConfigValue strips wrapping quotes and whitespace`() {
+        assertEquals("sb_publishable_abc123", SupabaseConfig.cleanConfigValue("  \"sb_publishable_abc123\"  "))
+        assertEquals("sb_publishable_abc123", SupabaseConfig.cleanConfigValue("'sb_publishable_abc123'"))
+        assertEquals("https://ijgotsdyqtmijmikniif.supabase.co", SupabaseConfig.cleanConfigValue(" \"https://ijgotsdyqtmijmikniif.supabase.co\" "))
+    }
+
+    @Test
+    fun `isServiceRoleKey rejects sb_secret and service_role JWT while accepting publishable and anon JWT`() {
+        assertTrue(SupabaseConfig.isServiceRoleKey("sb_secret_xyz123"))
+        // {"alg":"HS256","typ":"JWT"}.{"role":"service_role"}.sig
+        val serviceRoleJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig"
+        assertTrue(SupabaseConfig.isServiceRoleKey(serviceRoleJwt))
+        assertFalse(SupabaseConfig.isValidAnonKey(serviceRoleJwt))
+
+        // {"alg":"HS256","typ":"JWT"}.{"role":"anon"}.sig
+        val anonJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.sig"
+        assertFalse(SupabaseConfig.isServiceRoleKey(anonJwt))
+        assertTrue(SupabaseConfig.isValidAnonKey(anonJwt))
+        assertFalse(SupabaseConfig.isServiceRoleKey("sb_publishable_test_123"))
+        assertTrue(SupabaseConfig.isValidAnonKey("sb_publishable_test_123"))
+    }
+
+    @Test
+    fun `checkHealth verifies auth settings and rest categories and reports ok when both return 200`() = runBlocking {
+        val (client, requests) = fakeClient { req ->
+            when {
+                req.url.encodedPath.endsWith("/auth/v1/settings") ->
+                    200 to """{"external":{"email":true,"google":true}}"""
+                req.url.encodedPath.endsWith("/rest/v1/categories") ->
+                    200 to """[{"id":"cat-1"}]"""
+                else -> 404 to "{}"
+            }
+        }
+
+        val ping = client.checkHealth()
+        assertTrue(ping.ok)
+        assertEquals(200, ping.httpCode)
+        assertFalse(ping.isMissingKey)
+        assertFalse(ping.isPermissionDenied)
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun `checkHealth distinguishes HTTP 401 42501 permission denied from missing API key`() = runBlocking {
+        val (client, _) = fakeClient { req ->
+            when {
+                req.url.encodedPath.endsWith("/auth/v1/settings") ->
+                    200 to """{"external":{"email":true,"google":false}}"""
+                req.url.encodedPath.endsWith("/rest/v1/categories") ->
+                    401 to """{"code":"42501","message":"permission denied for table categories"}"""
+                else -> 404 to "{}"
+            }
+        }
+
+        val ping = client.checkHealth()
+        assertFalse(ping.ok)
+        assertFalse("Must NOT report missing key when Auth returned 200", ping.isMissingKey)
+        assertTrue(ping.isPermissionDenied)
+        assertTrue(ping.message.contains("42501"))
+    }
+
+    @Test
+    fun `checkHealth and checkAuthSettings refuse service_role secret key`() = runBlocking {
+        val (client, requests) = fakeClient(apiKey = "sb_secret_forbidden_key") {
+            200 to "{}"
+        }
+
+        val ping = client.checkHealth()
+        assertFalse(ping.ok)
+        assertTrue(ping.isInvalidKey)
+        assertFalse(ping.isMissingKey)
+        assertTrue(ping.message.contains("Service Role"))
+
+        val settings = client.checkAuthSettings()
+        assertTrue(settings.checked)
+        assertFalse(settings.reachable)
+        assertTrue(settings.isServiceRoleKeyRejected)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `signUp handles email confirmation pending and immediate session responses`() = runBlocking {
+        val (confirmClient, _) = fakeClient {
+            200 to """{"id":"u1","email":"new@example.com","confirmation_sent_at":"2026-12-31T00:00:00Z"}"""
+        }
+        val confirmResult = confirmClient.signUp("new@example.com", "secret123", "New Reader")
+        assertTrue(confirmResult.isSuccess)
+        assertNull(confirmResult.getOrThrow())
+
+        val (immediateClient, requests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "signup_jwt",
+                  "refresh_token": "signup_refresh",
+                  "user": { "id": "u2", "email": "auto@example.com" }
+                }
+            """.trimIndent()
+        }
+        val immediateResult = immediateClient.signUp("auto@example.com", "secret123", "Auto Reader")
+        assertTrue(immediateResult.isSuccess)
+        val auth = immediateResult.getOrThrow()
+        assertNotNull(auth)
+        assertEquals("signup_jwt", auth!!.accessToken)
+        assertEquals("Auto Reader", auth.displayName)
+        assertTrue(requests.single().url.toString().endsWith("/auth/v1/signup"))
+    }
+
+    @Test
+    fun `getUserFromAccessToken restores user profile from valid jwt`() = runBlocking {
+        val (client, requests) = fakeClient {
+            200 to """
+                {
+                  "id": "u_restore",
+                  "email": "reader@example.com",
+                  "user_metadata": { "display_name": "Restored Reader" }
+                }
+            """.trimIndent()
+        }
+
+        val result = client.getUserFromAccessToken("valid_jwt", "valid_refresh")
+        assertTrue(result.isSuccess)
+        assertEquals("u_restore", result.getOrThrow().userId)
+        assertEquals("Restored Reader", result.getOrThrow().displayName)
+        assertEquals("Bearer valid_jwt", requests.single().header("Authorization"))
     }
 }

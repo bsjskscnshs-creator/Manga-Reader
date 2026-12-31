@@ -419,6 +419,31 @@ ALTER TABLE public.import_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_content ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
 
+-- ============================================================================
+-- TABLE PRIVILEGES (Required alongside RLS policies to avoid HTTP 401 / 42501)
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+
+-- Public catalog & community read-only privileges (RLS still filters approved/visible rows)
+GRANT SELECT ON public.categories, public.manga, public.manga_categories,
+    public.chapters, public.chapter_pages, public.ratings, public.comments
+    TO anon, authenticated;
+
+-- Authenticated user privileges (strictly restricted per-row by RLS policies below)
+GRANT SELECT, INSERT, UPDATE ON public.profiles TO authenticated;
+GRANT SELECT ON public.admin_roles TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.favorites, public.reading_history,
+    public.ratings, public.comments TO authenticated;
+GRANT SELECT, UPDATE ON public.notifications TO authenticated;
+GRANT SELECT, INSERT ON public.reports TO authenticated;
+
+-- Admin pipeline table privileges (RLS policies still enforce public.is_admin())
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.categories, public.manga,
+    public.manga_categories, public.chapters, public.chapter_pages,
+    public.sources, public.import_jobs, public.pending_content,
+    public.notifications, public.reports TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.admin_roles TO authenticated;
+
 -- Profiles (Users read, insert, and update ONLY their own profile; admins may read all)
 DROP POLICY IF EXISTS "profiles_read_public" ON public.profiles;
 DROP POLICY IF EXISTS "profiles_read_own" ON public.profiles;

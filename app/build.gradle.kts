@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -9,28 +10,75 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val localEnvProps = Properties().apply {
-  val envFile = rootProject.file(".env")
-  if (envFile.exists()) {
-    envFile.inputStream().use { load(it) }
+val dotEnvProps = Properties().apply {
+  val envContent = providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
+  if (!envContent.isNullOrBlank()) {
+    envContent.reader().use { load(it) }
   }
 }
 
+fun cleanSecretValue(raw: String?): String {
+  var trimmed = raw?.trim().orEmpty()
+  if ((trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    trimmed = trimmed.substring(1, trimmed.length - 1).trim()
+  }
+  return trimmed
+}
+
+fun isPlaceholderValue(value: String): Boolean =
+  value.isBlank() ||
+    value.startsWith("MY_") ||
+    value.equals("null", ignoreCase = true)
+
+fun isServiceRoleKey(key: String): Boolean {
+  if (key.startsWith("sb_secret_")) return true
+  if (key.startsWith("eyJ") && key.count { it == '.' } >= 2) {
+    return try {
+      val payloadPart = key.split('.')[1]
+      val decoded = String(Base64.getUrlDecoder().decode(payloadPart), Charsets.UTF_8)
+      decoded.contains("\"role\"") && decoded.contains("service_role")
+    } catch (_: Throwable) {
+      false
+    }
+  }
+  return false
+}
+
 fun resolveConfigValue(name: String, fallback: String = ""): String {
-  val fromEnv = System.getenv(name)?.trim().orEmpty()
-  if (fromEnv.isNotEmpty() && !fromEnv.startsWith("MY_")) return fromEnv
-  val fromProp = (project.findProperty(name) as? String)?.trim().orEmpty()
-  if (fromProp.isNotEmpty() && !fromProp.startsWith("MY_")) return fromProp
-  val fromDotEnv = localEnvProps.getProperty(name)?.trim().orEmpty()
-  if (fromDotEnv.isNotEmpty() && !fromDotEnv.startsWith("MY_")) return fromDotEnv
+  val candidates = listOf(
+    providers.environmentVariable(name).orNull,
+    providers.gradleProperty(name).orNull,
+    providers.systemProperty(name).orNull,
+    dotEnvProps.getProperty(name)
+  )
+  for (candidate in candidates) {
+    val cleaned = cleanSecretValue(candidate)
+    if (!isPlaceholderValue(cleaned)) return cleaned
+  }
   return fallback
 }
 
 fun escapeBuildConfig(value: String): String =
   value.replace("\\", "\\\\").replace("\"", "\\\"")
 
-val resolvedSupabaseUrl = resolveConfigValue("SUPABASE_URL", "https://ijgotsdyqtmijmikniif.supabase.co")
-val resolvedSupabaseAnonKey = resolveConfigValue("SUPABASE_ANON_KEY", "")
+val rawSupabaseUrl = resolveConfigValue("SUPABASE_URL", "https://ijgotsdyqtmijmikniif.supabase.co").trimEnd('/')
+val resolvedSupabaseUrl = if (rawSupabaseUrl.startsWith("https://")) {
+  rawSupabaseUrl
+} else {
+  logger.warn("MY MANGA: SUPABASE_URL must start with https:// — using safe default project URL.")
+  "https://ijgotsdyqtmijmikniif.supabase.co"
+}
+
+val rawSupabaseAnonKey = resolveConfigValue("SUPABASE_ANON_KEY", "")
+val resolvedSupabaseAnonKey = if (isServiceRoleKey(rawSupabaseAnonKey)) {
+  logger.error("MY MANGA SECURITY ERROR: Service Role / Secret key detected in SUPABASE_ANON_KEY — refusing to embed it in APK.")
+  ""
+} else {
+  rawSupabaseAnonKey
+}
+
 val resolvedGoogleWebClientId = resolveConfigValue(
   "GOOGLE_WEB_CLIENT_ID",
   "512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com"

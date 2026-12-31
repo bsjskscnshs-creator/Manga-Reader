@@ -28,6 +28,7 @@ import com.example.data.local.ReadingHistoryEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.SourceEntity
 import com.example.data.importer.MangaDexTag
+import com.example.data.remote.AuthSettingsStatus
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -68,6 +69,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StoredSession())
 
     val syncState: StateFlow<SyncState> = repository.syncState
+
+    val authSettingsStatus: StateFlow<AuthSettingsStatus> = repository.authSettingsStatus
 
     val approvedManga: StateFlow<List<MangaEntity>> = repository.approvedManga
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -122,6 +125,9 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _authInfoMessage = MutableStateFlow<String?>(null)
+    val authInfoMessage: StateFlow<String?> = _authInfoMessage.asStateFlow()
 
     private val _isSessionLoaded = MutableStateFlow(false)
     val isSessionLoaded: StateFlow<Boolean> = _isSessionLoaded.asStateFlow()
@@ -182,6 +188,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         _authError.value = null
     }
 
+    fun clearAuthInfoMessage() {
+        _authInfoMessage.value = null
+    }
+
     fun showMessage(msg: String) {
         _uiMessage.value = msg
     }
@@ -190,11 +200,33 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     fun checkConnection() {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
             val ping = repository.checkSupabaseAndSync()
+            val settings = repository.authSettingsStatus.value
+            if (ping.ok || ping.isPermissionDenied) {
+                // Supabase Auth settings & API key are confirmed valid — clear any stale missing-key warnings.
+                val err = _authError.value.orEmpty()
+                if (err.contains("SUPABASE_ANON_KEY") || err.contains("غير مضاف")) {
+                    _authError.value = null
+                }
+            }
+            if (settings.checked && settings.reachable && settings.googleEnabled) {
+                val info = _authInfoMessage.value.orEmpty()
+                if (info.contains("غير مفعّل")) {
+                    _authInfoMessage.value = null
+                }
+            }
             _isBusy.value = false
-            _uiMessage.value = ping.message
+            _uiMessage.value = when {
+                ping.ok && settings.googleEnabled -> "✓ ${ping.message} · البريد وGoogle مفعّلان"
+                ping.ok && settings.checked && settings.reachable && !settings.googleEnabled ->
+                    "✓ ${ping.message} · البريد مفعّل (مزوّد Google غير مفعّل بعد)"
+                ping.isPermissionDenied -> ping.message
+                !ping.ok -> ping.message
+                else -> ping.message
+            }
         }
     }
 
@@ -340,6 +372,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
+            _authInfoMessage.value = null
             repository.signIn(email, password)
                 .onSuccess {
                     val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
@@ -354,15 +387,34 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
+    private suspend fun ensureGoogleProviderEnabled(): AuthSettingsStatus {
+        val current = authSettingsStatus.value
+        return if (current.checked && current.reachable) current else repository.refreshAuthSettings()
+    }
+
+    private fun googleDisabledGuidance(): String =
+        "مزوّد Google غير مفعّل حالياً في خادم Supabase (Authentication → Providers → Google). " +
+            "فعّله مع Web Client ID/Secret وأضف mymanga://auth-callback في Redirect URLs، ثم اضغط «إعادة الفحص»."
+
     fun signInWithGoogle(activity: Activity) {
         if (_isBusy.value) return
         _authError.value = null
+        _authInfoMessage.value = null
         if (!GoogleAuthConfig.isConfigured) {
             signInWithGoogleBrowser(activity)
             return
         }
         viewModelScope.launch {
             _isBusy.value = true
+            val settings = authSettingsStatus.value
+            if (settings.checked && settings.reachable && !settings.googleEnabled) {
+                val info = googleDisabledGuidance()
+                _authInfoMessage.value = info
+                _uiMessage.value = "مزوّد Google غير مفعّل في Supabase Auth — اضغط إعادة الفحص بعد التفعيل."
+                _isBusy.value = false
+                return@launch
+            }
+
             when (val credResult = GoogleSignInHelper.requestGoogleIdToken(activity)) {
                 is GoogleCredentialResult.Success -> {
                     repository.signInWithGoogle(credResult.idToken, credResult.rawNonce)
@@ -373,7 +425,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                         .onFailure { err ->
                             val msg = err.message ?: "تعذر إتمام الدخول عبر Google في Supabase."
                             Log.e(GoogleSignInHelper.LOG_TAG, "Supabase signInWithGoogle failed: $msg", err)
-                            _authError.value = msg
+                            if (msg.contains("غير مفعّل")) {
+                                _authInfoMessage.value = googleDisabledGuidance()
+                            } else {
+                                _authError.value = msg
+                            }
                             _uiMessage.value = msg
                         }
                     _isBusy.value = false
@@ -383,16 +439,45 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                     _uiMessage.value = "تم إلغاء اختيار حساب Google."
                     _isBusy.value = false
                 }
+                is GoogleCredentialResult.NoCredentials -> {
+                    // Never show a confusing red error banner before attempting Chrome OAuth fallback.
+                    Log.w(GoogleSignInHelper.LOG_TAG, "No Google credentials available in Credential Manager | detail=${credResult.detail}")
+                    val liveSettings = ensureGoogleProviderEnabled()
+                    if (liveSettings.reachable && !liveSettings.googleEnabled) {
+                        val info = "لم يعثر Credential Manager على حساب Google محفوظ على الجهاز، كما أن مزوّد Google غير مفعّل بعد في Supabase Auth.\n" +
+                            "فعّل Google من لوحة تحكم Supabase (Authentication → Providers → Google) وأضف mymanga://auth-callback في Redirect URLs، ثم اضغط «إعادة الفحص»."
+                        _authInfoMessage.value = info
+                        _uiMessage.value = "مزوّد Google غير مفعّل في Supabase Auth."
+                        _isBusy.value = false
+                    } else {
+                        val info = "لا توجد بيانات Google محفوظة في Credential Manager — جارٍ المتابعة عبر المتصفح (Chrome OAuth)..."
+                        _authInfoMessage.value = info
+                        _uiMessage.value = info
+                        _isBusy.value = false
+                        launchGoogleOAuthCustomTab(activity)
+                    }
+                }
                 is GoogleCredentialResult.TechnicalFailure -> {
                     Log.e(
                         GoogleSignInHelper.LOG_TAG,
                         "Credential Manager TechnicalFailure | ${credResult.exceptionType} | ${credResult.errorType} | ${credResult.rawMessage}"
                     )
-                    _authError.value = credResult.arabicMessage
-                    _uiMessage.value = credResult.arabicMessage
-                    _isBusy.value = false
                     if (credResult.shouldFallbackToOAuth) {
-                        launchGoogleOAuthCustomTab(activity)
+                        val liveSettings = ensureGoogleProviderEnabled()
+                        if (liveSettings.reachable && !liveSettings.googleEnabled) {
+                            _authInfoMessage.value = googleDisabledGuidance()
+                            _uiMessage.value = "مزوّد Google غير مفعّل في Supabase Auth."
+                            _isBusy.value = false
+                        } else {
+                            _authInfoMessage.value = credResult.arabicMessage
+                            _uiMessage.value = credResult.arabicMessage
+                            _isBusy.value = false
+                            launchGoogleOAuthCustomTab(activity)
+                        }
+                    } else {
+                        _authError.value = credResult.arabicMessage
+                        _uiMessage.value = credResult.arabicMessage
+                        _isBusy.value = false
                     }
                 }
             }
@@ -405,7 +490,19 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     fun signInWithGoogleBrowser(activity: Activity) {
         if (_isBusy.value) return
         _authError.value = null
-        launchGoogleOAuthCustomTab(activity)
+        _authInfoMessage.value = null
+        viewModelScope.launch {
+            _isBusy.value = true
+            val liveSettings = ensureGoogleProviderEnabled()
+            if (liveSettings.reachable && !liveSettings.googleEnabled) {
+                _authInfoMessage.value = googleDisabledGuidance()
+                _uiMessage.value = "مزوّد Google غير مفعّل في Supabase Auth — اضغط إعادة الفحص بعد التفعيل."
+                _isBusy.value = false
+                return@launch
+            }
+            _isBusy.value = false
+            launchGoogleOAuthCustomTab(activity)
+        }
     }
 
     private fun launchGoogleOAuthCustomTab(activity: Activity) {
@@ -427,6 +524,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
+            _authInfoMessage.value = null
             repository.handleOAuthCallback(uri)
                 .onSuccess {
                     val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
@@ -434,7 +532,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 }
                 .onFailure {
                     val msg = it.message ?: "فشل إتمام الدخول عبر Google."
-                    _authError.value = msg
+                    if (msg.contains("غير مفعّل")) {
+                        _authInfoMessage.value = googleDisabledGuidance()
+                    } else {
+                        _authError.value = msg
+                    }
                     _uiMessage.value = msg
                 }
             _isBusy.value = false
@@ -446,6 +548,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
+            _authInfoMessage.value = null
             repository.signUp(email, password, displayName)
                 .onSuccess { immediate ->
                     _uiMessage.value = if (immediate) "✓ تم إنشاء الحساب والدخول: $email" else confirmEmailHint
@@ -464,6 +567,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
+            _authInfoMessage.value = null
             repository.resetPassword(email)
                 .onSuccess { _uiMessage.value = sentMsg }
                 .onFailure {

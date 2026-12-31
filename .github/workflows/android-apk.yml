@@ -59,19 +59,45 @@ jobs:
           SECRET_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           SECRET_GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
-          RESOLVED_URL="${SECRET_SUPABASE_URL:-https://ijgotsdyqtmijmikniif.supabase.co}"
-          RESOLVED_GOOGLE_ID="${SECRET_GOOGLE_WEB_CLIENT_ID:-512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com}"
+          strip_val() {
+            local v="$1"
+            v="${v//$'\r'/}"
+            v="${v#"${v%%[![:space:]]*}"}"
+            v="${v%"${v##*[![:space:]]}"}"
+            if [[ "$v" == \"*\" && ${#v} -ge 2 ]]; then v="${v:1:${#v}-2}"; fi
+            if [[ "$v" == \'*\' && ${#v} -ge 2 ]]; then v="${v:1:${#v}-2}"; fi
+            printf '%s' "$v"
+          }
+          CLEAN_URL="$(strip_val "$SECRET_SUPABASE_URL")"
+          CLEAN_ANON="$(strip_val "$SECRET_SUPABASE_ANON_KEY")"
+          CLEAN_GOOGLE_ID="$(strip_val "$SECRET_GOOGLE_WEB_CLIENT_ID")"
+          RESOLVED_URL="${CLEAN_URL:-https://ijgotsdyqtmijmikniif.supabase.co}"
+          RESOLVED_GOOGLE_ID="${CLEAN_GOOGLE_ID:-512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com}"
           {
-            echo "SUPABASE_URL=${RESOLVED_URL}"
-            echo "SUPABASE_ANON_KEY=${SECRET_SUPABASE_ANON_KEY}"
-            echo "GOOGLE_WEB_CLIENT_ID=${RESOLVED_GOOGLE_ID}"
+            printf 'SUPABASE_URL=%s\n' "$RESOLVED_URL"
+            printf 'SUPABASE_ANON_KEY=%s\n' "$CLEAN_ANON"
+            printf 'GOOGLE_WEB_CLIENT_ID=%s\n' "$RESOLVED_GOOGLE_ID"
           } > .env
-      - name: Validate Supabase secret presence
+      - name: Validate Supabase secret presence (without printing values)
         env:
           SECRET_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -z "$SECRET_SUPABASE_ANON_KEY" ]; then
-            echo "::warning::SUPABASE_ANON_KEY secret is empty in GitHub Actions; Auth will require it to be set."
+          CLEAN_ANON="$(printf '%s' "$SECRET_SUPABASE_ANON_KEY" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+          if [ -z "$CLEAN_ANON" ]; then
+            echo "::warning::SUPABASE_ANON_KEY secret is empty in GitHub Actions; Auth & Sync require this secret."
+          elif [[ "$CLEAN_ANON" == sb_secret_* ]]; then
+            echo "::error::SUPABASE_ANON_KEY appears to be a secret/service_role key (sb_secret_*). Use the Publishable/Anon key only."
+            exit 1
+          elif [[ "$CLEAN_ANON" == sb_publishable_* ]]; then
+            echo "SUPABASE_ANON_KEY detected (publishable format)."
+          elif [[ "$CLEAN_ANON" == eyJ* ]]; then
+            if python3 -c 'import base64,json,os,sys; p=os.environ["K"].split(".")[1]; p+="="*(-len(p)%4); d=json.loads(base64.urlsafe_b64decode(p)); sys.exit(0 if d.get("role")=="service_role" else 1)' K="$CLEAN_ANON" 2>/dev/null; then
+              echo "::error::SUPABASE_ANON_KEY contains a service_role JWT! Refusing to embed it in Android APK."
+              exit 1
+            fi
+            echo "SUPABASE_ANON_KEY detected (JWT format)."
+          else
+            echo "::warning::SUPABASE_ANON_KEY format is unrecognized; verify your GitHub Secret value."
           fi
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -81,6 +107,9 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID || '512846586884-k8lkrm25314ul4dcit6nsapq67ul44r6.apps.googleusercontent.com' }}
         run: ./gradlew assembleDebug --no-daemon
+      - name: Clean up temporary .env
+        if: always()
+        run: rm -f .env
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk

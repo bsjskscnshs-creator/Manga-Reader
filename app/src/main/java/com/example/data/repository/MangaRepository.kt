@@ -26,6 +26,7 @@ import com.example.data.local.ReadingHistoryEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.SourceEntity
 import com.example.data.remote.AuthResultData
+import com.example.data.remote.AuthSettingsStatus
 import com.example.data.remote.PingResult
 import com.example.data.remote.SupabaseClient
 import com.example.data.remote.SupabaseErrorTranslator
@@ -67,6 +68,9 @@ class MangaRepository(
 
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    private val _authSettingsStatus = MutableStateFlow(AuthSettingsStatus())
+    val authSettingsStatus: StateFlow<AuthSettingsStatus> = _authSettingsStatus.asStateFlow()
 
     val approvedManga: Flow<List<MangaEntity>> = mangaDao.observeApprovedManga()
     val allManga: Flow<List<MangaEntity>> = mangaDao.observeAllManga()
@@ -122,11 +126,24 @@ class MangaRepository(
         categoryDao.upsertAll(defaults)
     }
 
+    suspend fun refreshAuthSettings(): AuthSettingsStatus {
+        val status = supabase.checkAuthSettings()
+        _authSettingsStatus.value = status
+        return status
+    }
+
     suspend fun checkSupabaseAndSync(): PingResult {
         _syncState.value = SyncState.Syncing
         val ping = supabase.checkHealth()
+        refreshAuthSettings()
         if (!ping.ok) {
             _syncState.value = SyncState.Disconnected(ping.message, isMissingKey = ping.isMissingKey)
+            if (ping.isPermissionDenied) {
+                val stored = preferences.getSessionSnapshot()
+                if (stored.isSignedIn) {
+                    restoreAndRefreshSessionIfNeeded(stored)
+                }
+            }
             return ping
         }
         _syncState.value = SyncState.Connected(ping.message, ping.latencyMs)

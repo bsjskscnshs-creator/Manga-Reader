@@ -26,9 +26,12 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -59,6 +62,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
@@ -68,15 +73,19 @@ import com.example.core.LocalAppStrings
 import com.example.core.ReaderMode
 import com.example.core.ReaderSettings
 import com.example.core.StoredSession
+import com.example.core.SupabaseConfig
+import com.example.data.remote.AuthSettingsStatus
 import com.example.data.repository.SyncState
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AuroraCyan
+import com.example.ui.theme.CardSlate
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElevatedObsidian
 import com.example.ui.theme.HairlineSlate
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SapphireBlue
+import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
 
@@ -85,10 +94,13 @@ fun ProfileScreen(
     session: StoredSession,
     isSessionLoaded: Boolean,
     syncState: SyncState,
+    authSettingsStatus: AuthSettingsStatus,
     readerSettings: ReaderSettings,
     isBusy: Boolean,
     authError: String?,
+    authInfoMessage: String?,
     onClearAuthError: () -> Unit,
+    onClearAuthInfo: () -> Unit,
     onRetrySync: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onGoogleSignIn: (Activity) -> Unit,
@@ -238,11 +250,12 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        // Google Sign-In button (Credential Manager when configured, else Supabase OAuth browser flow)
+                        // Option 1: Google One Tap / Credential Manager
                         Button(
                             onClick = {
                                 formError = null
                                 onClearAuthError()
+                                onClearAuthInfo()
                                 if (activity == null) {
                                     formError = "تعذر فتح شاشة تسجيل الدخول عبر Google."
                                 } else {
@@ -270,13 +283,24 @@ fun ProfileScreen(
                                 Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = SapphireBlue)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(strings.signInWithGoogle, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = when (currentLang) {
+                                    AppLanguage.AR -> "تسجيل الدخول بـ Google (One Tap)"
+                                    AppLanguage.FR -> "Connexion Google (One Tap)"
+                                    AppLanguage.EN -> "Google One Tap Sign-In"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
+                        // Option 2: Chrome Custom Tabs OAuth (mymanga://auth-callback)
                         OutlinedButton(
                             onClick = {
                                 formError = null
                                 onClearAuthError()
+                                onClearAuthInfo()
                                 if (activity == null) {
                                     formError = "تعذر فتح المتصفح لتسجيل الدخول."
                                 } else {
@@ -296,12 +320,51 @@ fun ProfileScreen(
                             Text(
                                 text = when (currentLang) {
                                     AppLanguage.AR -> "المتابعة عبر المتصفح (Chrome OAuth)"
-                                    AppLanguage.FR -> "Continuer via le navigateur (Chrome)"
-                                    AppLanguage.EN -> "Continue with Browser (Chrome OAuth)"
+                                    AppLanguage.FR -> "Continuer via Chrome OAuth"
+                                    AppLanguage.EN -> "Continue via Chrome Custom Tabs"
                                 },
                                 color = AuroraCyan,
                                 style = MaterialTheme.typography.labelLarge
                             )
+                        }
+
+                        Text(
+                            text = when (currentLang) {
+                                AppLanguage.AR -> "اختر Google One Tap أو Chrome OAuth (الرابط الراجع: ${SupabaseConfig.OAUTH_REDIRECT_URI})"
+                                AppLanguage.FR -> "Choisissez Google One Tap ou Chrome OAuth (${SupabaseConfig.OAUTH_REDIRECT_URI})"
+                                AppLanguage.EN -> "Choose Google One Tap or Chrome OAuth (Redirect: ${SupabaseConfig.OAUTH_REDIRECT_URI})"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (!authInfoMessage.isNullOrBlank()) {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = StatusAmber.copy(alpha = 0.12f)),
+                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_info_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Info,
+                                        contentDescription = null,
+                                        tint = StatusAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        authInfoMessage,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StatusAmber
+                                    )
+                                }
+                            }
                         }
 
                         Row(
@@ -417,6 +480,16 @@ fun ProfileScreen(
             }
         }
 
+        // Supabase Auth Settings Status Card
+        item {
+            SupabaseAuthDiagnosticsCard(
+                status = authSettingsStatus,
+                isBusy = isBusy,
+                currentLang = currentLang,
+                onRecheck = onRetrySync
+            )
+        }
+
         // Language Switcher (Arabic RTL, English LTR, French LTR)
         item {
             Card(
@@ -470,4 +543,180 @@ fun ProfileScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SupabaseAuthDiagnosticsCard(
+    status: AuthSettingsStatus,
+    isBusy: Boolean,
+    currentLang: AppLanguage,
+    onRecheck: () -> Unit
+) {
+    val host = remember {
+        SupabaseConfig.url.removePrefix("https://").removePrefix("http://").trimEnd('/')
+    }
+    val hasIssue = status.checked && (status.isMissingKey || status.isServiceRoleKeyRejected || !status.reachable || !status.googleEnabled)
+    val accent = when {
+        !status.checked -> AuroraCyan
+        status.isMissingKey || status.isServiceRoleKeyRejected || !status.reachable -> StatusCrimson
+        !status.googleEnabled -> StatusAmber
+        else -> StatusEmerald
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = ElevatedObsidian),
+        border = BorderStroke(1.dp, if (hasIssue) accent.copy(alpha = 0.55f) else HairlineSlate),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("supabase_settings_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (hasIssue) Icons.Rounded.WarningAmber else Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = when (currentLang) {
+                                AppLanguage.AR -> "حالة إعدادات Supabase Auth"
+                                AppLanguage.FR -> "État Supabase Auth"
+                                AppLanguage.EN -> "Supabase Auth Settings"
+                            },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = host,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRecheck,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("recheck_supabase_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = when (currentLang) {
+                            AppLanguage.AR -> "إعادة الفحص"
+                            AppLanguage.FR -> "Revérifier"
+                            AppLanguage.EN -> "Recheck"
+                        },
+                        color = accent,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticChip(
+                    label = when {
+                        !status.checked -> "..."
+                        status.isServiceRoleKeyRejected -> "مفتاح مرفوض"
+                        status.isMissingKey -> "المفتاح مفقود"
+                        status.reachable -> "متصل ${status.latencyMs}ms"
+                        else -> "غير متصل"
+                    },
+                    color = when {
+                        !status.checked -> AuroraCyan
+                        status.reachable -> StatusEmerald
+                        else -> StatusCrimson
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                DiagnosticChip(
+                    label = if (status.checked && status.reachable) {
+                        if (status.emailEnabled) "البريد: ✓" else "البريد: ✗"
+                    } else "البريد: —",
+                    color = if (status.checked && status.reachable && status.emailEnabled) StatusEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                DiagnosticChip(
+                    label = if (status.checked && status.reachable) {
+                        if (status.googleEnabled) "Google: ✓" else "Google: معطّل"
+                    } else "Google: —",
+                    color = when {
+                        !status.checked || !status.reachable -> MaterialTheme.colorScheme.onSurfaceVariant
+                        status.googleEnabled -> StatusEmerald
+                        else -> StatusAmber
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (status.message.isNotBlank()) {
+                Text(
+                    text = status.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasIssue) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (status.checked && status.reachable && !status.googleEnabled) {
+                Text(
+                    text = "خطوات التفعيل: لوحة تحكم Supabase → Authentication → Providers → Google → Enable، " +
+                        "وأضف ${SupabaseConfig.OAUTH_REDIRECT_URI} داخل Redirect URLs.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardSlate)
+                        .padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticChip(
+    label: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    )
 }

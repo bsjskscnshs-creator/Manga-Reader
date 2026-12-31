@@ -35,7 +35,21 @@ data class PingResult(
     val httpCode: Int,
     val latencyMs: Long,
     val message: String,
-    val isMissingKey: Boolean = false
+    val isMissingKey: Boolean = false,
+    val isPermissionDenied: Boolean = false,
+    val isInvalidKey: Boolean = false
+)
+
+data class AuthSettingsStatus(
+    val checked: Boolean = false,
+    val reachable: Boolean = false,
+    val isMissingKey: Boolean = false,
+    val isServiceRoleKeyRejected: Boolean = false,
+    val emailEnabled: Boolean = false,
+    val googleEnabled: Boolean = false,
+    val latencyMs: Long = 0L,
+    val httpCode: Int = 0,
+    val message: String = ""
 )
 
 class SupabaseHttpException(
@@ -57,10 +71,15 @@ object SupabaseErrorTranslator {
                 combined.contains("email_not_confirmed") ->
                 "البريد الإلكتروني غير مؤكد بعد. يرجى فتح رسالة التفعيل في بريدك الإلكتروني ثم إعادة تسجيل الدخول."
 
+            combined.contains("42501") ||
+                combined.contains("permission denied for table") ||
+                combined.contains("permission denied for schema") ->
+                "الاتصال بخادم Supabase ناجح والمفتاح صالح، لكن تنقص صلاحيات SQL (42501) لقراءة الجداول العامة. شغّل أوامر GRANT في supabase/schema.sql داخل SQL Editor."
+
             combined.contains("no api key") ||
                 combined.contains("invalid api key") ||
                 combined.contains("invalid apikey") ->
-                "مفتاح SUPABASE_ANON_KEY غير صالح أو غير مضاف في إعدادات البناء (Secrets)."
+                "مفتاح SUPABASE_ANON_KEY غير صالح أو غير مقبول من Supabase. تحقق من قيمة Publishable/Anon Key في إعدادات البناء."
 
             combined.contains("user already registered") ||
                 combined.contains("already been registered") ||
@@ -78,7 +97,7 @@ object SupabaseErrorTranslator {
 
             combined.contains("provider is not enabled") ||
                 combined.contains("unsupported provider") ->
-                "تسجيل الدخول بحساب Google غير مفعّل حالياً في إعدادات Supabase Auth."
+                "مزوّد Google غير مفعّل بعد في إعدادات Supabase Auth. فعّله من لوحة التحكم (Authentication → Providers → Google) وأضف mymanga://auth-callback في Redirect URLs."
 
             combined.contains("nonce") ->
                 "فشل التحقق من nonce بين Google وSupabase ($rawMessage). سيتم استخدام تسجيل الدخول عبر المتصفح."
@@ -128,20 +147,27 @@ class SupabaseClient(
         .followRedirects(true)
         .build(),
     private val baseUrlProvider: () -> String = { SupabaseConfig.url },
-    private val apiKeyProvider: () -> String = { SupabaseConfig.anonKey }
+    private val apiKeyProvider: () -> String = DEFAULT_API_KEY_PROVIDER
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private fun baseUrl(): String = baseUrlProvider().trim().trimEnd('/')
 
-    private fun currentApiKey(): String = apiKeyProvider().trim().let { key ->
-        if (key.isBlank() || key.startsWith("MY_") || key == "null") "" else key
+    private fun currentApiKey(): String = SupabaseConfig.cleanConfigValue(apiKeyProvider()).let { key ->
+        if (key.isBlank() || key.startsWith("MY_") || key.equals("null", ignoreCase = true) || SupabaseConfig.isServiceRoleKey(key)) "" else key
     }
 
-    private fun hasValidKey(): Boolean {
-        val key = currentApiKey()
-        return key.startsWith("sb_publishable_") || key.length >= 20
+    private val defaultApiKeyProvider: () -> String = DEFAULT_API_KEY_PROVIDER
+
+    companion object {
+        private val DEFAULT_API_KEY_PROVIDER: () -> String = { SupabaseConfig.anonKey }
     }
+
+    private fun isServiceRoleProvided(): Boolean =
+        SupabaseConfig.isServiceRoleKey(apiKeyProvider()) ||
+            (apiKeyProvider === defaultApiKeyProvider && SupabaseConfig.hasServiceRoleKeyConfigured)
+
+    private fun hasValidKey(): Boolean = SupabaseConfig.isValidAnonKey(currentApiKey())
 
     private fun baseHeaders(requestBuilder: Request.Builder, bearerToken: String? = null): Request.Builder {
         val key = currentApiKey()
@@ -180,7 +206,7 @@ class SupabaseClient(
     }
 
     private fun extractAuthUser(json: JSONObject, accessToken: String, refreshToken: String, fallbackEmail: String = ""): AuthResultData {
-        val user = if (json.has("user")) json.getJSONObject("user") else json
+        val user = json.optJSONObject("user") ?: json
         val meta = user.optJSONObject("user_metadata")
         val email = user.optString("email", fallbackEmail)
         val displayName = meta?.optString("full_name")
@@ -203,6 +229,16 @@ class SupabaseClient(
 
     suspend fun checkHealth(): PingResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
+        if (isServiceRoleProvided()) {
+            return@withContext PingResult(
+                ok = false,
+                httpCode = 0,
+                latencyMs = 0,
+                message = "خطأ أمني: تم رفض مفتاح Service Role / Secret. استخدم مفتاح Publishable/Anon فقط.",
+                isMissingKey = false,
+                isInvalidKey = true
+            )
+        }
         if (!hasValidKey()) {
             return@withContext PingResult(
                 ok = false,
@@ -213,21 +249,54 @@ class SupabaseClient(
             )
         }
         try {
-            val url = "${baseUrl()}/rest/v1/categories?select=id&limit=1"
-            val req = baseHeaders(Request.Builder().url(url).get()).build()
-            httpClient.newCall(req).execute().use { resp ->
+            // Step 1: verify actual Supabase reachability + API key validity via Auth settings
+            val authReq = baseHeaders(Request.Builder().url("${baseUrl()}/auth/v1/settings").get()).build()
+            val authCheckError: PingResult? = httpClient.newCall(authReq).execute().use { authResp ->
+                val latency = System.currentTimeMillis() - start
+                val authBody = authResp.body?.string().orEmpty()
+                if (!authResp.isSuccessful) {
+                    val failure = buildHttpFailure(authResp.code, authBody)
+                    val invalidApiKey = failure.rawMessage.lowercase().contains("api key") ||
+                        failure.rawMessage.lowercase().contains("apikey")
+                    PingResult(
+                        ok = false,
+                        httpCode = authResp.code,
+                        latencyMs = latency,
+                        message = failure.localizedMessageAr,
+                        isMissingKey = invalidApiKey,
+                        isInvalidKey = invalidApiKey
+                    )
+                } else null
+            }
+            if (authCheckError != null) return@withContext authCheckError
+
+            // Step 2: verify Data API & RLS table privileges on public.categories
+            val restUrl = "${baseUrl()}/rest/v1/categories?select=id&limit=1"
+            val restReq = baseHeaders(Request.Builder().url(restUrl).get()).build()
+            httpClient.newCall(restReq).execute().use { resp ->
                 val latency = System.currentTimeMillis() - start
                 val body = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
                     PingResult(true, resp.code, latency, "متصل بـ Supabase (${latency}ms)")
                 } else {
                     val failure = buildHttpFailure(resp.code, body)
+                    val combined = "${failure.rawMessage} $body".lowercase()
+                    val isPermDenied = resp.code in listOf(401, 403) &&
+                        (combined.contains("42501") || combined.contains("permission denied"))
+                    val isInvalidApiKey = !isPermDenied &&
+                        (combined.contains("invalid api key") || combined.contains("no api key"))
                     PingResult(
                         ok = false,
                         httpCode = resp.code,
                         latencyMs = latency,
-                        message = failure.localizedMessageAr,
-                        isMissingKey = failure.rawMessage.lowercase().contains("api key")
+                        message = if (isPermDenied) {
+                            "الاتصال بـ Supabase Auth ناجح والمفتاح صالح، لكن تنقص صلاحيات SQL (42501) لقراءة الجداول العامة. شغّل أوامر GRANT في supabase/schema.sql."
+                        } else {
+                            failure.localizedMessageAr
+                        },
+                        isMissingKey = isInvalidApiKey,
+                        isPermissionDenied = isPermDenied,
+                        isInvalidKey = isInvalidApiKey
                     )
                 }
             }
@@ -235,6 +304,76 @@ class SupabaseClient(
             PingResult(
                 ok = false,
                 httpCode = 0,
+                latencyMs = System.currentTimeMillis() - start,
+                message = SupabaseErrorTranslator.translateNetworkError(t)
+            )
+        }
+    }
+
+    /**
+     * Queries Supabase Auth public settings (GET /auth/v1/settings) to verify API key validity
+     * and whether Email and Google OAuth providers are enabled on the server.
+     */
+    suspend fun checkAuthSettings(): AuthSettingsStatus = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        if (isServiceRoleProvided()) {
+            return@withContext AuthSettingsStatus(
+                checked = true,
+                reachable = false,
+                isMissingKey = false,
+                isServiceRoleKeyRejected = true,
+                message = "خطأ أمني: تم رفض مفتاح Service Role / Secret. أضف Publishable/Anon Key فقط."
+            )
+        }
+        if (!hasValidKey()) {
+            return@withContext AuthSettingsStatus(
+                checked = true,
+                reachable = false,
+                isMissingKey = true,
+                message = "مفتاح SUPABASE_ANON_KEY غير مضاف بعد في إعدادات البناء (Secrets)."
+            )
+        }
+        try {
+            val url = "${baseUrl()}/auth/v1/settings"
+            val req = baseHeaders(Request.Builder().url(url).get()).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val latency = System.currentTimeMillis() - start
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val failure = buildHttpFailure(resp.code, body)
+                    return@withContext AuthSettingsStatus(
+                        checked = true,
+                        reachable = false,
+                        isMissingKey = failure.rawMessage.lowercase().contains("api key"),
+                        latencyMs = latency,
+                        httpCode = resp.code,
+                        message = failure.localizedMessageAr
+                    )
+                }
+                val json = JSONObject(body.ifBlank { "{}" })
+                val external = json.optJSONObject("external")
+                val emailEnabled = external?.optBoolean("email", true) ?: true
+                val googleEnabled = external?.optBoolean("google", false) ?: false
+                val statusMsg = if (googleEnabled) {
+                    "إعدادات Supabase Auth جاهزة (البريد وGoogle مفعّلان)."
+                } else {
+                    "مزوّد Google غير مفعّل في Supabase Auth — فعّله من لوحة التحكم (Authentication → Providers → Google)."
+                }
+                AuthSettingsStatus(
+                    checked = true,
+                    reachable = true,
+                    isMissingKey = false,
+                    emailEnabled = emailEnabled,
+                    googleEnabled = googleEnabled,
+                    latencyMs = latency,
+                    httpCode = resp.code,
+                    message = statusMsg
+                )
+            }
+        } catch (t: Throwable) {
+            AuthSettingsStatus(
+                checked = true,
+                reachable = false,
                 latencyMs = System.currentTimeMillis() - start,
                 message = SupabaseErrorTranslator.translateNetworkError(t)
             )
