@@ -1,0 +1,131 @@
+package com.example.core
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "my_manga_prefs")
+
+enum class ReaderMode(val key: String) {
+    VERTICAL("vertical"),
+    RTL_PAGED("rtl"),
+    LTR_PAGED("ltr");
+
+    companion object {
+        fun fromKey(key: String?): ReaderMode = entries.firstOrNull { it.key == key } ?: VERTICAL
+    }
+}
+
+data class ReaderSettings(
+    val mode: ReaderMode = ReaderMode.VERTICAL,
+    val brightness: Float = -1f, // -1f = follow system brightness
+    val fullscreenDefault: Boolean = true,
+    val autoCachePages: Boolean = true
+)
+
+data class StoredSession(
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val userId: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val isAdminVerified: Boolean = false
+) {
+    val isSignedIn: Boolean get() = accessToken.isNotBlank() && userId.isNotBlank()
+}
+
+class PreferencesManager(private val context: Context) {
+    private object Keys {
+        val LANGUAGE = stringPreferencesKey("app_language")
+        val READER_MODE = stringPreferencesKey("reader_mode")
+        val READER_BRIGHTNESS = floatPreferencesKey("reader_brightness")
+        val FULLSCREEN_DEFAULT = booleanPreferencesKey("fullscreen_default")
+        val AUTO_CACHE = booleanPreferencesKey("auto_cache_pages")
+        val ACCESS_TOKEN = stringPreferencesKey("sb_access_token")
+        val REFRESH_TOKEN = stringPreferencesKey("sb_refresh_token")
+        val USER_ID = stringPreferencesKey("sb_user_id")
+        val USER_EMAIL = stringPreferencesKey("sb_user_email")
+        val DISPLAY_NAME = stringPreferencesKey("sb_display_name")
+        val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
+    }
+
+    val language: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
+        AppLanguage.fromCode(prefs[Keys.LANGUAGE])
+    }
+
+    val readerSettings: Flow<ReaderSettings> = context.dataStore.data.map { prefs ->
+        ReaderSettings(
+            mode = ReaderMode.fromKey(prefs[Keys.READER_MODE]),
+            brightness = prefs[Keys.READER_BRIGHTNESS] ?: -1f,
+            fullscreenDefault = prefs[Keys.FULLSCREEN_DEFAULT] ?: true,
+            autoCachePages = prefs[Keys.AUTO_CACHE] ?: true
+        )
+    }
+
+    val session: Flow<StoredSession> = context.dataStore.data.map { prefs ->
+        StoredSession(
+            accessToken = prefs[Keys.ACCESS_TOKEN].orEmpty(),
+            refreshToken = prefs[Keys.REFRESH_TOKEN].orEmpty(),
+            userId = prefs[Keys.USER_ID].orEmpty(),
+            email = prefs[Keys.USER_EMAIL].orEmpty(),
+            displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
+            isAdminVerified = prefs[Keys.IS_ADMIN] ?: false
+        )
+    }
+
+    suspend fun getSessionSnapshot(): StoredSession = session.first()
+
+    suspend fun setLanguage(lang: AppLanguage) {
+        context.dataStore.edit { it[Keys.LANGUAGE] = lang.code }
+    }
+
+    suspend fun setReaderMode(mode: ReaderMode) {
+        context.dataStore.edit { it[Keys.READER_MODE] = mode.key }
+    }
+
+    suspend fun setBrightness(brightness: Float) {
+        context.dataStore.edit { it[Keys.READER_BRIGHTNESS] = brightness }
+    }
+
+    suspend fun setFullscreenDefault(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.FULLSCREEN_DEFAULT] = enabled }
+    }
+
+    suspend fun setAutoCache(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CACHE] = enabled }
+    }
+
+    suspend fun saveSession(session: StoredSession) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACCESS_TOKEN] = session.accessToken
+            prefs[Keys.REFRESH_TOKEN] = session.refreshToken
+            prefs[Keys.USER_ID] = session.userId
+            prefs[Keys.USER_EMAIL] = session.email
+            prefs[Keys.DISPLAY_NAME] = session.displayName
+            prefs[Keys.IS_ADMIN] = session.isAdminVerified
+        }
+    }
+
+    suspend fun updateAdminVerified(isAdmin: Boolean) {
+        context.dataStore.edit { it[Keys.IS_ADMIN] = isAdmin }
+    }
+
+    suspend fun clearSession() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.ACCESS_TOKEN)
+            prefs.remove(Keys.REFRESH_TOKEN)
+            prefs.remove(Keys.USER_ID)
+            prefs.remove(Keys.USER_EMAIL)
+            prefs.remove(Keys.DISPLAY_NAME)
+            prefs.remove(Keys.IS_ADMIN)
+        }
+    }
+}

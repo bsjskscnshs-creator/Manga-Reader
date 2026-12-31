@@ -1,0 +1,1018 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.Uri
+import com.example.core.PreferencesManager
+import com.example.core.StoredSession
+import com.example.core.SupabaseConfig
+import com.example.core.UrlSecurityValidator
+import com.example.data.importer.SourceImporterEngine
+import com.example.data.local.CategoryEntity
+import com.example.data.local.ChapterEntity
+import com.example.data.local.ChapterPageEntity
+import com.example.data.local.CommentEntity
+import com.example.data.local.FavoriteEntity
+import com.example.data.local.ImportJobEntity
+import com.example.data.local.MangaEntity
+import com.example.data.local.MyMangaDatabase
+import com.example.data.local.NotificationEntity
+import com.example.data.local.PendingContentEntity
+import com.example.data.local.ProfileEntity
+import com.example.data.local.RatingEntity
+import com.example.data.local.ReadingHistoryEntity
+import com.example.data.local.ReportEntity
+import com.example.data.local.SourceEntity
+import com.example.data.remote.PingResult
+import com.example.data.remote.SupabaseClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+sealed interface SyncState {
+    data object Idle : SyncState
+    data object Syncing : SyncState
+    data class Connected(val message: String, val latencyMs: Long = 0) : SyncState
+    data class Disconnected(val reason: String) : SyncState
+}
+
+class MangaRepository(
+    private val context: Context,
+    private val db: MyMangaDatabase,
+    val preferences: PreferencesManager,
+    val supabase: SupabaseClient,
+    private val importer: SourceImporterEngine
+) {
+    private val mangaDao = db.mangaDao()
+    private val chapterDao = db.chapterDao()
+    private val categoryDao = db.categoryDao()
+    private val activityDao = db.userActivityDao()
+    private val adminDao = db.adminPipelineDao()
+
+    private val _syncState = MutableStateFlow<SyncState>(
+        if (SupabaseConfig.isConfigured) SyncState.Idle
+        else SyncState.Disconnected("SUPABASE_ANON_KEY not set")
+    )
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    val approvedManga: Flow<List<MangaEntity>> = mangaDao.observeApprovedManga()
+    val allManga: Flow<List<MangaEntity>> = mangaDao.observeAllManga()
+    val latestChapters: Flow<List<ChapterEntity>> = chapterDao.observeLatestChapters()
+    val categories: Flow<List<CategoryEntity>> = categoryDao.observeAll()
+    val sources: Flow<List<SourceEntity>> = adminDao.observeSources()
+    val importJobs: Flow<List<ImportJobEntity>> = adminDao.observeImportJobs()
+    val pendingItems: Flow<List<PendingContentEntity>> = adminDao.observeAllPending()
+    val reports: Flow<List<ReportEntity>> = adminDao.observeReports()
+    val allComments: Flow<List<CommentEntity>> = activityDao.observeAllComments()
+    val profiles: Flow<List<ProfileEntity>> = adminDao.observeProfiles()
+
+    val approvedMangaCount: Flow<Int> = mangaDao.observeApprovedCount()
+    val totalChaptersCount: Flow<Int> = chapterDao.observeTotalCount()
+    val pendingCount: Flow<Int> = adminDao.observePendingCount()
+    val openReportsCount: Flow<Int> = adminDao.observeOpenReportsCount()
+    val profilesCount: Flow<Int> = adminDao.observeProfilesCount()
+
+    fun observeManga(id: String): Flow<MangaEntity?> = mangaDao.observeMangaById(id)
+    fun observeChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeApprovedForManga(mangaId)
+    fun observeAllChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeAllForManga(mangaId)
+    fun observePages(chapterId: String): Flow<List<ChapterPageEntity>> = chapterDao.observePages(chapterId)
+    fun observeFavorites(userId: String): Flow<List<FavoriteEntity>> = activityDao.observeFavorites(userId)
+    fun observeFavorite(userId: String, mangaId: String): Flow<FavoriteEntity?> = activityDao.observeFavorite(userId, mangaId)
+    fun observeHistory(userId: String): Flow<List<ReadingHistoryEntity>> = activityDao.observeHistory(userId)
+    fun observeHistoryForManga(userId: String, mangaId: String): Flow<ReadingHistoryEntity?> =
+        activityDao.observeHistoryForManga(userId, mangaId)
+    fun observeUserRating(userId: String, mangaId: String): Flow<RatingEntity?> =
+        activityDao.observeUserRating(userId, mangaId)
+    fun observeComments(mangaId: String): Flow<List<CommentEntity>> = activityDao.observeComments(mangaId)
+    fun observeNotifications(userId: String): Flow<List<NotificationEntity>> =
+        activityDao.observeNotifications(userId)
+
+    /**
+     * Initializes standard taxonomy categories (not fake manga).
+     */
+    suspend fun ensureDefaultCategories() = withContext(Dispatchers.IO) {
+        val defaults = listOf(
+            CategoryEntity("cat-action", "action", "أكشن", "Action", "Action", "", 1),
+            CategoryEntity("cat-adventure", "adventure", "مغامرة", "Adventure", "Aventure", "", 2),
+            CategoryEntity("cat-fantasy", "fantasy", "خيال", "Fantasy", "Fantaisie", "", 3),
+            CategoryEntity("cat-scifi", "sci-fi", "خيال علمي", "Sci-Fi", "Science-Fiction", "", 4),
+            CategoryEntity("cat-mystery", "mystery", "غموض", "Mystery", "Mystère", "", 5),
+            CategoryEntity("cat-drama", "drama", "دراما", "Drama", "Drame", "", 6),
+            CategoryEntity("cat-comedy", "comedy", "كوميديا", "Comedy", "Comédie", "", 7),
+            CategoryEntity("cat-historical", "historical", "تاريخي", "Historical", "Historique", "", 8)
+        )
+        categoryDao.upsertAll(defaults)
+    }
+
+    suspend fun checkSupabaseAndSync(): PingResult {
+        _syncState.value = SyncState.Syncing
+        val ping = supabase.checkHealth()
+        if (!ping.ok) {
+            _syncState.value = SyncState.Disconnected(ping.message)
+            return ping
+        }
+        _syncState.value = SyncState.Connected(ping.message, ping.latencyMs)
+        syncPublicCatalogFromSupabase()
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn) {
+            val isAdmin = supabase.verifyServerAdminRole(session.accessToken, session.userId)
+            preferences.updateAdminVerified(isAdmin)
+            syncUserDataFromSupabase(session)
+            if (isAdmin) {
+                syncAdminDataFromSupabase(session.accessToken)
+            }
+        }
+        return ping
+    }
+
+    private suspend fun syncPublicCatalogFromSupabase() {
+        val token = preferences.getSessionSnapshot().accessToken.ifBlank { null }
+        supabase.getTable(
+            "categories",
+            mapOf("select" to "*", "order" to "sort_order.asc"),
+            token
+        ).onSuccess { arr ->
+            val mapped = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        CategoryEntity(
+                            id = o.optString("id"),
+                            slug = o.optString("slug"),
+                            nameAr = o.optString("name_ar"),
+                            nameEn = o.optString("name_en"),
+                            nameFr = o.optString("name_fr"),
+                            description = o.optString("description"),
+                            sortOrder = o.optInt("sort_order", i)
+                        )
+                    )
+                }
+            }
+            if (mapped.isNotEmpty()) categoryDao.upsertAll(mapped)
+        }
+
+        supabase.getTable(
+            "manga",
+            mapOf(
+                "select" to "*",
+                "approval_status" to "eq.approved",
+                "order" to "updated_at.desc",
+                "limit" to "100"
+            ),
+            token
+        ).onSuccess { arr ->
+            val mapped = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(o.toMangaEntity())
+                }
+            }
+            if (mapped.isNotEmpty()) mangaDao.upsertAll(mapped)
+        }
+
+        supabase.getTable(
+            "chapters",
+            mapOf(
+                "select" to "*",
+                "approval_status" to "eq.approved",
+                "order" to "published_at.desc",
+                "limit" to "100"
+            ),
+            token
+        ).onSuccess { arr ->
+            val mapped = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        ChapterEntity(
+                            id = o.optString("id"),
+                            mangaId = o.optString("manga_id"),
+                            chapterNumber = o.optDouble("chapter_number", 1.0),
+                            title = o.optString("title"),
+                            language = o.optString("language", "ar"),
+                            pagesCount = o.optInt("pages_count", 0),
+                            viewsCount = o.optLong("views_count", 0),
+                            approvalStatus = o.optString("approval_status", "approved"),
+                            sourceId = o.optString("source_id").ifBlank { null },
+                            externalId = o.optString("external_id").ifBlank { null },
+                            publishedAt = parseIsoMillis(o.optString("published_at"))
+                        )
+                    )
+                }
+            }
+            if (mapped.isNotEmpty()) chapterDao.upsertAll(mapped)
+        }
+    }
+
+    private suspend fun syncUserDataFromSupabase(session: StoredSession) {
+        supabase.getTable(
+            "favorites",
+            mapOf("select" to "*", "user_id" to "eq.${session.userId}"),
+            session.accessToken
+        ).onSuccess { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                activityDao.upsertFavorite(
+                    FavoriteEntity(
+                        userId = session.userId,
+                        mangaId = o.optString("manga_id"),
+                        isFavorite = true,
+                        isFollowing = o.optBoolean("is_following", true),
+                        createdAt = parseIsoMillis(o.optString("created_at"))
+                    )
+                )
+            }
+        }
+        supabase.getTable(
+            "notifications",
+            mapOf("select" to "*", "user_id" to "eq.${session.userId}", "order" to "created_at.desc"),
+            session.accessToken
+        ).onSuccess { arr ->
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        NotificationEntity(
+                            id = o.optString("id"),
+                            userId = session.userId,
+                            mangaId = o.optString("manga_id").ifBlank { null },
+                            chapterId = o.optString("chapter_id").ifBlank { null },
+                            title = o.optString("title"),
+                            body = o.optString("body"),
+                            isRead = o.optBoolean("is_read", false),
+                            createdAt = parseIsoMillis(o.optString("created_at"))
+                        )
+                    )
+                }
+            }
+            if (list.isNotEmpty()) activityDao.upsertNotifications(list)
+        }
+    }
+
+    private suspend fun syncAdminDataFromSupabase(accessToken: String) {
+        supabase.getTable("sources", mapOf("select" to "*"), accessToken).onSuccess { arr ->
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        SourceEntity(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            baseUrl = o.optString("base_url"),
+                            adapterType = o.optString("adapter_type", "custom_json"),
+                            apiEndpoint = o.optString("api_endpoint"),
+                            authHeaderName = o.optString("auth_header_name"),
+                            scheduleHours = o.optInt("schedule_hours", 24),
+                            termsConfirmed = o.optBoolean("terms_confirmed", false),
+                            enabled = o.optBoolean("enabled", true),
+                            lastStatus = o.optString("last_status", "idle"),
+                            lastLatencyMs = if (o.isNull("last_latency_ms")) null else o.optInt("last_latency_ms"),
+                            lastError = o.optString("last_error").ifBlank { null }
+                        )
+                    )
+                }
+            }
+            if (list.isNotEmpty()) adminDao.upsertSources(list)
+        }
+        supabase.getTable("pending_content", mapOf("select" to "*", "order" to "created_at.desc"), accessToken)
+            .onSuccess { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val pagesArr = o.optJSONArray("page_urls") ?: JSONArray()
+                        val pageList = buildList {
+                            for (p in 0 until pagesArr.length()) add(pagesArr.optString(p))
+                        }
+                        add(
+                            PendingContentEntity(
+                                id = o.optString("id"),
+                                sourceId = o.optString("source_id").ifBlank { null },
+                                jobId = o.optString("job_id").ifBlank { null },
+                                externalId = o.optString("external_id"),
+                                contentType = o.optString("content_type", "manga"),
+                                title = o.optString("title"),
+                                description = o.optString("description"),
+                                coverUrl = o.optString("cover_url"),
+                                author = o.optString("author"),
+                                artist = o.optString("artist"),
+                                categoriesText = o.optString("categories_text"),
+                                licenseNote = o.optString("license_note"),
+                                pageUrlsCsv = pageList.joinToString("\n"),
+                                status = o.optString("status", "pending"),
+                                rejectionReason = o.optString("rejection_reason").ifBlank { null },
+                                publishedMangaId = o.optString("published_manga_id").ifBlank { null },
+                                createdAt = parseIsoMillis(o.optString("created_at"))
+                            )
+                        )
+                    }
+                }
+                if (list.isNotEmpty()) adminDao.upsertPendingAll(list)
+            }
+        supabase.getTable("import_jobs", mapOf("select" to "*", "order" to "started_at.desc", "limit" to "50"), accessToken)
+            .onSuccess { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(
+                            ImportJobEntity(
+                                id = o.optString("id"),
+                                sourceId = o.optString("source_id").ifBlank { null },
+                                status = o.optString("status", "completed"),
+                                itemsFetched = o.optInt("items_fetched", 0),
+                                itemsQueued = o.optInt("items_queued", 0),
+                                duplicatesSkipped = o.optInt("duplicates_skipped", 0),
+                                errorMessage = o.optString("error_message").ifBlank { null },
+                                startedAt = parseIsoMillis(o.optString("started_at")),
+                                finishedAt = if (o.isNull("finished_at")) null else parseIsoMillis(o.optString("finished_at"))
+                            )
+                        )
+                    }
+                }
+                if (list.isNotEmpty()) adminDao.upsertImportJobs(list)
+            }
+        supabase.getTable("profiles", mapOf("select" to "*"), accessToken).onSuccess { arr ->
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        ProfileEntity(
+                            id = o.optString("id"),
+                            username = o.optString("username"),
+                            displayName = o.optString("display_name"),
+                            avatarUrl = o.optString("avatar_url"),
+                            bio = o.optString("bio"),
+                            preferredLanguage = o.optString("preferred_language", "ar"),
+                            readingDirection = o.optString("reading_direction", "vertical")
+                        )
+                    )
+                }
+            }
+            if (list.isNotEmpty()) adminDao.upsertProfiles(list)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // AUTH
+    // ------------------------------------------------------------------------
+    suspend fun signIn(email: String, password: String): Result<StoredSession> {
+        val result = supabase.signIn(email, password)
+        return result.map { auth ->
+            val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
+            val session = StoredSession(
+                accessToken = auth.accessToken,
+                refreshToken = auth.refreshToken,
+                userId = auth.userId,
+                email = auth.email,
+                displayName = auth.displayName,
+                isAdminVerified = isAdmin
+            )
+            preferences.saveSession(session)
+            adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
+            syncUserDataFromSupabase(session)
+            if (isAdmin) syncAdminDataFromSupabase(session.accessToken)
+            session
+        }
+    }
+
+    suspend fun signUp(email: String, password: String, displayName: String): Result<Boolean> {
+        val result = supabase.signUp(email, password, displayName)
+        return result.map { auth ->
+            if (auth != null) {
+                val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
+                val session = StoredSession(
+                    accessToken = auth.accessToken,
+                    refreshToken = auth.refreshToken,
+                    userId = auth.userId,
+                    email = auth.email,
+                    displayName = auth.displayName,
+                    isAdminVerified = isAdmin
+                )
+                preferences.saveSession(session)
+                adminDao.upsertProfile(ProfileEntity(id = auth.userId, displayName = auth.displayName))
+                true // signed in immediately
+            } else {
+                false // requires email verification
+            }
+        }
+    }
+
+    suspend fun resetPassword(email: String): Result<Unit> = supabase.resetPassword(email)
+
+    suspend fun signOut() {
+        val session = preferences.getSessionSnapshot()
+        if (session.accessToken.isNotBlank()) supabase.signOut(session.accessToken)
+        preferences.clearSession()
+    }
+
+    suspend fun uploadAvatar(uri: Uri): Result<String> {
+        val session = preferences.getSessionSnapshot()
+        if (!session.isSignedIn || !SupabaseConfig.isConfigured) {
+            return Result.success(uri.toString())
+        }
+        val path = "${session.userId}/avatar_${System.currentTimeMillis()}.jpg"
+        return supabase.uploadImage(context, "avatars", path, uri, session.accessToken)
+            .onSuccess { url ->
+                supabase.upsertRow(
+                    "profiles",
+                    JSONObject().put("id", session.userId).put("avatar_url", url),
+                    session.accessToken,
+                    onConflict = "id"
+                )
+            }
+    }
+
+    suspend fun updateProfile(displayName: String, bio: String, avatarUrl: String): Result<Unit> {
+        val session = preferences.getSessionSnapshot()
+        val uid = session.userId.ifBlank { "local" }
+        adminDao.upsertProfile(
+            ProfileEntity(id = uid, displayName = displayName.trim(), bio = bio.trim(), avatarUrl = avatarUrl)
+        )
+        if (session.isSignedIn) {
+            preferences.saveSession(session.copy(displayName = displayName.trim()))
+            supabase.upsertRow(
+                "profiles",
+                JSONObject()
+                    .put("id", session.userId)
+                    .put("display_name", displayName.trim())
+                    .put("bio", bio.trim())
+                    .put("avatar_url", avatarUrl),
+                session.accessToken,
+                onConflict = "id"
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    // ------------------------------------------------------------------------
+    // USER ACTIVITY (Favorites, Follow, History, Ratings, Comments, Reports)
+    // ------------------------------------------------------------------------
+    suspend fun toggleFavorite(userId: String, mangaId: String) {
+        val existing = activityDao.getFavorite(userId, mangaId)
+        val nextFav = !(existing?.isFavorite ?: false)
+        val nextFollow = existing?.isFollowing ?: false
+        if (!nextFav && !nextFollow) {
+            activityDao.deleteFavorite(userId, mangaId)
+        } else {
+            activityDao.upsertFavorite(
+                FavoriteEntity(userId = userId, mangaId = mangaId, isFavorite = nextFav, isFollowing = nextFollow)
+            )
+        }
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            if (!nextFav && !nextFollow) {
+                supabase.deleteRow("favorites", mapOf("user_id" to "eq.${session.userId}", "manga_id" to "eq.$mangaId"), session.accessToken)
+            } else {
+                supabase.upsertRow(
+                    "favorites",
+                    JSONObject().put("user_id", session.userId).put("manga_id", mangaId).put("is_following", nextFollow),
+                    session.accessToken,
+                    onConflict = "user_id,manga_id"
+                )
+            }
+        }
+    }
+
+    suspend fun toggleFollow(userId: String, mangaId: String) {
+        val existing = activityDao.getFavorite(userId, mangaId)
+        val nextFav = existing?.isFavorite ?: false
+        val nextFollow = !(existing?.isFollowing ?: false)
+        if (!nextFav && !nextFollow) {
+            activityDao.deleteFavorite(userId, mangaId)
+        } else {
+            activityDao.upsertFavorite(
+                FavoriteEntity(userId = userId, mangaId = mangaId, isFavorite = nextFav, isFollowing = nextFollow)
+            )
+        }
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "favorites",
+                JSONObject().put("user_id", session.userId).put("manga_id", mangaId).put("is_following", nextFollow),
+                session.accessToken,
+                onConflict = "user_id,manga_id"
+            )
+        }
+    }
+
+    suspend fun recordMangaView(mangaId: String) {
+        mangaDao.incrementViews(mangaId)
+    }
+
+    suspend fun saveReadingProgress(
+        userId: String,
+        mangaId: String,
+        chapterId: String,
+        chapterNumber: Double,
+        chapterTitle: String,
+        lastPage: Int,
+        totalPages: Int
+    ) {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safePage = lastPage.coerceIn(1, safeTotal)
+        val pct = (safePage.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+        activityDao.upsertHistory(
+            ReadingHistoryEntity(
+                userId = userId,
+                mangaId = mangaId,
+                chapterId = chapterId,
+                chapterNumber = chapterNumber,
+                chapterTitle = chapterTitle,
+                lastPage = safePage,
+                totalPages = safeTotal,
+                progressPercent = pct,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "reading_history",
+                JSONObject()
+                    .put("user_id", session.userId)
+                    .put("manga_id", mangaId)
+                    .put("chapter_id", chapterId)
+                    .put("last_page", safePage)
+                    .put("total_pages", safeTotal)
+                    .put("progress_percent", pct),
+                session.accessToken,
+                onConflict = "user_id,manga_id"
+            )
+        }
+    }
+
+    suspend fun clearReadingHistory(userId: String) {
+        activityDao.clearHistory(userId)
+    }
+
+    suspend fun submitRating(userId: String, mangaId: String, score: Int) {
+        val clamped = score.coerceIn(1, 5)
+        activityDao.upsertRating(RatingEntity(userId, mangaId, clamped))
+        val ratings = activityDao.getRatingsForManga(mangaId)
+        val avg = if (ratings.isEmpty()) 0f else ratings.map { it.score }.average().toFloat()
+        mangaDao.updateRating(mangaId, avg, ratings.size)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "ratings",
+                JSONObject().put("user_id", session.userId).put("manga_id", mangaId).put("score", clamped),
+                session.accessToken,
+                onConflict = "user_id,manga_id"
+            )
+        }
+    }
+
+    suspend fun addComment(userId: String, authorName: String, mangaId: String, body: String, chapterId: String? = null) {
+        val clean = body.trim()
+        if (clean.isEmpty()) return
+        val entity = CommentEntity(
+            id = UUID.randomUUID().toString(),
+            mangaId = mangaId,
+            chapterId = chapterId,
+            userId = userId,
+            authorName = authorName.ifBlank { "Reader" },
+            body = clean
+        )
+        activityDao.upsertComment(entity)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "comments",
+                JSONObject()
+                    .put("id", entity.id)
+                    .put("manga_id", mangaId)
+                    .put("user_id", session.userId)
+                    .put("body", clean),
+                session.accessToken
+            )
+        }
+    }
+
+    suspend fun deleteComment(commentId: String) {
+        activityDao.deleteCommentById(commentId)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            supabase.deleteRow("comments", mapOf("id" to "eq.$commentId"), session.accessToken)
+        }
+    }
+
+    suspend fun submitReport(
+        userId: String,
+        mangaId: String?,
+        mangaTitle: String,
+        chapterId: String?,
+        chapterNumber: Double?,
+        reportType: String,
+        description: String
+    ) {
+        val report = ReportEntity(
+            id = UUID.randomUUID().toString(),
+            userId = userId,
+            mangaId = mangaId,
+            mangaTitle = mangaTitle,
+            chapterId = chapterId,
+            chapterNumber = chapterNumber,
+            reportType = reportType,
+            description = description.trim()
+        )
+        adminDao.upsertReport(report)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            val payload = JSONObject()
+                .put("id", report.id)
+                .put("user_id", session.userId)
+                .put("report_type", reportType)
+                .put("description", report.description)
+            if (mangaId != null) payload.put("manga_id", mangaId)
+            if (chapterId != null) payload.put("chapter_id", chapterId)
+            supabase.upsertRow("reports", payload, session.accessToken)
+        }
+    }
+
+    suspend fun markNotificationRead(id: String) = activityDao.markNotificationRead(id)
+    suspend fun markAllNotificationsRead(userId: String) = activityDao.markAllNotificationsRead(userId)
+
+    // ------------------------------------------------------------------------
+    // ADMIN: MANGA, CHAPTERS, PAGES, CATEGORIES, REPORTS
+    // ------------------------------------------------------------------------
+    suspend fun upsertManga(item: MangaEntity, coverUri: Uri? = null): Result<MangaEntity> {
+        var finalCover = item.coverUrl
+        val session = preferences.getSessionSnapshot()
+        if (coverUri != null) {
+            finalCover = if (session.isSignedIn && SupabaseConfig.isConfigured) {
+                supabase.uploadImage(context, "covers", "${item.id}.jpg", coverUri, session.accessToken)
+                    .getOrDefault(coverUri.toString())
+            } else {
+                coverUri.toString()
+            }
+        }
+        val saved = item.copy(coverUrl = finalCover, updatedAt = System.currentTimeMillis())
+        mangaDao.upsert(saved)
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.upsertRow("manga", saved.toJson(), session.accessToken, onConflict = "id")
+        }
+        return Result.success(saved)
+    }
+
+    suspend fun deleteManga(id: String) {
+        mangaDao.deleteById(id)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.deleteRow("manga", mapOf("id" to "eq.$id"), session.accessToken)
+        }
+    }
+
+    suspend fun upsertChapterWithPages(
+        chapter: ChapterEntity,
+        pageUrls: List<String>,
+        localImageUris: List<Uri> = emptyList()
+    ): Result<ChapterEntity> {
+        val session = preferences.getSessionSnapshot()
+        val resolvedUrls = pageUrls.filter { UrlSecurityValidator.isSafeDisplayUrl(it) }.toMutableList()
+        localImageUris.forEachIndexed { idx, uri ->
+            val uploaded = if (session.isSignedIn && SupabaseConfig.isConfigured) {
+                supabase.uploadImage(
+                    context,
+                    "pages",
+                    "${chapter.id}/p_${idx + 1}.jpg",
+                    uri,
+                    session.accessToken
+                ).getOrDefault(uri.toString())
+            } else {
+                uri.toString()
+            }
+            resolvedUrls.add(uploaded)
+        }
+
+        val savedChapter = chapter.copy(pagesCount = resolvedUrls.size, publishedAt = System.currentTimeMillis())
+        chapterDao.upsert(savedChapter)
+        chapterDao.deletePagesForChapter(savedChapter.id)
+        val pageEntities = resolvedUrls.mapIndexed { index, url ->
+            ChapterPageEntity(
+                id = "${savedChapter.id}_p${index + 1}",
+                chapterId = savedChapter.id,
+                pageNumber = index + 1,
+                imageUrl = url
+            )
+        }
+        if (pageEntities.isNotEmpty()) chapterDao.upsertPages(pageEntities)
+        val total = chapterDao.countForManga(chapter.mangaId)
+        mangaDao.updateChapterStats(chapter.mangaId, total, savedChapter.publishedAt)
+
+        // Create local notification for followers
+        val manga = mangaDao.getMangaById(chapter.mangaId)
+        if (manga != null) {
+            val uid = session.userId.ifBlank { "local" }
+            activityDao.upsertNotification(
+                NotificationEntity(
+                    id = UUID.randomUUID().toString(),
+                    userId = uid,
+                    mangaId = manga.id,
+                    chapterId = savedChapter.id,
+                    title = "${manga.title}",
+                    body = "Ch. ${formatChapterNumber(savedChapter.chapterNumber)} · ${savedChapter.title}"
+                )
+            )
+        }
+
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "chapters",
+                JSONObject()
+                    .put("id", savedChapter.id)
+                    .put("manga_id", savedChapter.mangaId)
+                    .put("chapter_number", savedChapter.chapterNumber)
+                    .put("title", savedChapter.title)
+                    .put("language", savedChapter.language)
+                    .put("pages_count", savedChapter.pagesCount)
+                    .put("approval_status", savedChapter.approvalStatus),
+                session.accessToken,
+                onConflict = "id"
+            )
+        }
+        return Result.success(savedChapter)
+    }
+
+    suspend fun deleteChapter(chapter: ChapterEntity) {
+        chapterDao.deleteById(chapter.id)
+        val count = chapterDao.countForManga(chapter.mangaId)
+        mangaDao.updateChapterStats(chapter.mangaId, count, System.currentTimeMillis())
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.deleteRow("chapters", mapOf("id" to "eq.${chapter.id}"), session.accessToken)
+        }
+    }
+
+    suspend fun upsertCategory(category: CategoryEntity) {
+        categoryDao.upsert(category)
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "categories",
+                JSONObject()
+                    .put("id", category.id)
+                    .put("slug", category.slug)
+                    .put("name_ar", category.nameAr)
+                    .put("name_en", category.nameEn)
+                    .put("name_fr", category.nameFr)
+                    .put("sort_order", category.sortOrder),
+                session.accessToken,
+                onConflict = "id"
+            )
+        }
+    }
+
+    suspend fun deleteCategory(id: String) = categoryDao.deleteById(id)
+
+    suspend fun updateReportStatus(report: ReportEntity, newStatus: String) {
+        adminDao.updateReport(report.copy(status = newStatus, resolvedAt = System.currentTimeMillis()))
+    }
+
+    // ------------------------------------------------------------------------
+    // SOURCES MANAGER & APPROVAL WORKFLOW (Pending -> Approved/Rejected/Failed)
+    // ------------------------------------------------------------------------
+    suspend fun upsertSource(source: SourceEntity) {
+        adminDao.upsertSource(source.copy(updatedAt = System.currentTimeMillis()))
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            supabase.upsertRow(
+                "sources",
+                JSONObject()
+                    .put("id", source.id)
+                    .put("name", source.name)
+                    .put("base_url", source.baseUrl)
+                    .put("adapter_type", source.adapterType)
+                    .put("api_endpoint", source.apiEndpoint)
+                    .put("schedule_hours", source.scheduleHours)
+                    .put("terms_confirmed", source.termsConfirmed)
+                    .put("enabled", source.enabled),
+                session.accessToken,
+                onConflict = "id"
+            )
+        }
+    }
+
+    suspend fun deleteSource(id: String) {
+        adminDao.deleteSourceById(id)
+    }
+
+    suspend fun testSourceConnection(source: SourceEntity): PingResult {
+        val result = importer.testSource(source)
+        adminDao.upsertSource(
+            source.copy(
+                lastCheckedAt = System.currentTimeMillis(),
+                lastStatus = if (result.ok) "ok" else "error",
+                lastLatencyMs = result.latencyMs.toInt(),
+                lastError = if (result.ok) null else result.message,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        return result
+    }
+
+    suspend fun addInternetArchivePreset(): SourceEntity {
+        val preset = SourceEntity(
+            id = "src-internet-archive-pd",
+            name = "Internet Archive (Public Domain Comics)",
+            baseUrl = SourceImporterEngine.INTERNET_ARCHIVE_BASE_URL,
+            adapterType = "internet_archive",
+            apiEndpoint = SourceImporterEngine.INTERNET_ARCHIVE_SEARCH_URL,
+            scheduleHours = 24,
+            termsConfirmed = true,
+            enabled = true,
+            lastStatus = "idle"
+        )
+        upsertSource(preset)
+        return preset
+    }
+
+    /**
+     * Runs a real HTTP import job, deduplicates against pending_content and manga,
+     * queues new records STRICTLY into Pending (never directly visible to readers),
+     * and records outcomes/errors in import_jobs.
+     */
+    suspend fun runImportJob(source: SourceEntity, limit: Int = 8): ImportJobEntity {
+        val jobId = UUID.randomUUID().toString()
+        val runningJob = ImportJobEntity(
+            id = jobId,
+            sourceId = source.id,
+            sourceName = source.name,
+            status = "running",
+            startedAt = System.currentTimeMillis()
+        )
+        adminDao.upsertImportJob(runningJob)
+
+        val fetchResult = importer.fetchPendingFromSource(source, jobId, limit)
+        if (fetchResult.errorMessage != null && fetchResult.fetchedItems.isEmpty()) {
+            val failed = runningJob.copy(
+                status = "failed",
+                errorMessage = fetchResult.errorMessage,
+                finishedAt = System.currentTimeMillis()
+            )
+            adminDao.upsertImportJob(failed)
+            adminDao.upsertSource(source.copy(lastStatus = "error", lastError = fetchResult.errorMessage))
+            return failed
+        }
+
+        var queued = 0
+        var skipped = 0
+        for (item in fetchResult.fetchedItems) {
+            val duplicatePending = adminDao.countPendingDuplicate(source.id, item.externalId) > 0
+            val duplicateManga = mangaDao.findBySourceExternal(source.id, item.externalId) != null
+            if (duplicatePending || duplicateManga) {
+                skipped++
+            } else {
+                adminDao.upsertPending(item)
+                queued++
+            }
+        }
+
+        val completed = runningJob.copy(
+            status = if (fetchResult.errorMessage == null) "completed" else "partial",
+            itemsFetched = fetchResult.fetchedItems.size,
+            itemsQueued = queued,
+            duplicatesSkipped = skipped,
+            errorMessage = fetchResult.errorMessage,
+            finishedAt = System.currentTimeMillis()
+        )
+        adminDao.upsertImportJob(completed)
+        adminDao.upsertSource(
+            source.copy(
+                lastCheckedAt = System.currentTimeMillis(),
+                lastStatus = "ok",
+                lastError = null
+            )
+        )
+        return completed
+    }
+
+    suspend fun updatePending(item: PendingContentEntity) = adminDao.upsertPending(item)
+
+    suspend fun approvePending(item: PendingContentEntity): Result<MangaEntity> {
+        val mangaId = item.publishedMangaId ?: UUID.randomUUID().toString()
+        val pageUrls = item.pageUrlsCsv.lines().map { it.trim() }.filter { UrlSecurityValidator.isSafeHttpsUrl(it) }
+        val manga = MangaEntity(
+            id = mangaId,
+            title = item.title.trim(),
+            description = item.description.trim(),
+            coverUrl = item.coverUrl.trim(),
+            bannerUrl = item.coverUrl.trim(),
+            author = item.author.trim(),
+            artist = item.artist.trim(),
+            categoriesCsv = item.categoriesText.trim(),
+            status = "completed",
+            approvalStatus = "approved",
+            isFeatured = false,
+            chaptersCount = if (pageUrls.isNotEmpty()) 1 else 0,
+            sourceId = item.sourceId,
+            externalId = item.externalId,
+            licenseNote = item.licenseNote,
+            lastChapterAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        upsertManga(manga)
+        if (pageUrls.isNotEmpty()) {
+            val chapter = ChapterEntity(
+                id = "${mangaId}_ch1",
+                mangaId = mangaId,
+                chapterNumber = 1.0,
+                title = "Ch. 1",
+                language = "en",
+                pagesCount = pageUrls.size,
+                approvalStatus = "approved",
+                sourceId = item.sourceId,
+                externalId = "${item.externalId}_ch1"
+            )
+            upsertChapterWithPages(chapter, pageUrls)
+        }
+        adminDao.upsertPending(
+            item.copy(
+                status = "approved",
+                publishedMangaId = mangaId,
+                reviewedAt = System.currentTimeMillis(),
+                rejectionReason = null
+            )
+        )
+        return Result.success(manga)
+    }
+
+    suspend fun rejectPending(item: PendingContentEntity, reason: String) {
+        adminDao.upsertPending(
+            item.copy(
+                status = "rejected",
+                rejectionReason = reason.trim().ifBlank { "Rejected by admin" },
+                reviewedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deletePending(id: String) = adminDao.deletePendingById(id)
+
+    private fun JSONObject.toMangaEntity(): MangaEntity = MangaEntity(
+        id = optString("id"),
+        title = optString("title"),
+        titleAlt = optString("title_alt"),
+        description = optString("description"),
+        coverUrl = optString("cover_url"),
+        bannerUrl = optString("banner_url"),
+        author = optString("author"),
+        artist = optString("artist"),
+        status = optString("status", "ongoing"),
+        approvalStatus = optString("approval_status", "approved"),
+        isFeatured = optBoolean("is_featured", false),
+        ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
+        ratingCount = optInt("rating_count", 0),
+        viewsCount = optLong("views_count", 0),
+        chaptersCount = optInt("chapters_count", 0),
+        sourceId = optString("source_id").ifBlank { null },
+        externalId = optString("external_id").ifBlank { null },
+        licenseNote = optString("license_note"),
+        lastChapterAt = parseIsoMillis(optString("last_chapter_at")),
+        updatedAt = parseIsoMillis(optString("updated_at")),
+        createdAt = parseIsoMillis(optString("created_at"))
+    )
+
+    private fun MangaEntity.toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("title", title)
+        .put("title_alt", titleAlt)
+        .put("description", description)
+        .put("cover_url", coverUrl)
+        .put("banner_url", bannerUrl)
+        .put("author", author)
+        .put("artist", artist)
+        .put("status", status)
+        .put("approval_status", approvalStatus)
+        .put("is_featured", isFeatured)
+        .put("license_note", licenseNote)
+
+    private fun parseIsoMillis(value: String): Long {
+        if (value.isBlank()) return System.currentTimeMillis()
+        val formats = listOf("yyyy-MM-dd'T'HH:mm:ss.SSSSSSX", "yyyy-MM-dd'T'HH:mm:ss.SSSX", "yyyy-MM-dd'T'HH:mm:ssX")
+        for (pattern in formats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = sdf.parse(value)
+                if (parsed != null) return parsed.time
+            } catch (_: Throwable) {
+                // try next pattern
+            }
+        }
+        return System.currentTimeMillis()
+    }
+
+    companion object {
+        fun formatChapterNumber(num: Double): String {
+            return if (num % 1.0 == 0.0) num.toInt().toString() else num.toString()
+        }
+    }
+}

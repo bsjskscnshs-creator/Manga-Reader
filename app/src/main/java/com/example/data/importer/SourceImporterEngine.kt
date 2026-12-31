@@ -1,0 +1,315 @@
+package com.example.data.importer
+
+import com.example.core.UrlSecurityValidator
+import com.example.data.local.PendingContentEntity
+import com.example.data.local.SourceEntity
+import com.example.data.remote.PingResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class ImportFetchResult(
+    val fetchedItems: List<PendingContentEntity>,
+    val errorMessage: String? = null
+)
+
+/**
+ * Authorized External Source Importer.
+ * Supports:
+ * 1) Internet Archive Public Domain Comics / Manga collection (opt-in preset)
+ * 2) Custom authorized HTTPS JSON/OPDS feeds configured by the Admin.
+ * Never scrapes protected sites or fabricates mock entries.
+ */
+class SourceImporterEngine {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false) // prevent redirect SSRF bypasses
+        .build()
+
+    suspend fun testSource(source: SourceEntity): PingResult = withContext(Dispatchers.IO) {
+        val targetUrl = source.apiEndpoint.ifBlank { source.baseUrl }.trim()
+        if (!UrlSecurityValidator.isResolvedHostSafe(targetUrl)) {
+            return@withContext PingResult(
+                ok = false,
+                httpCode = 0,
+                latencyMs = 0,
+                message = "Blocked unsafe URL (must be public HTTPS)"
+            )
+        }
+        val start = System.currentTimeMillis()
+        try {
+            val req = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", "MY-MANGA-Android/1.0")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val latency = System.currentTimeMillis() - start
+                val contentType = resp.header("Content-Type").orEmpty()
+                if (resp.isSuccessful) {
+                    PingResult(
+                        ok = true,
+                        httpCode = resp.code,
+                        latencyMs = latency,
+                        message = "OK ${resp.code} · ${latency}ms · ${contentType.substringBefore(";")}"
+                    )
+                } else {
+                    PingResult(
+                        ok = false,
+                        httpCode = resp.code,
+                        latencyMs = latency,
+                        message = "HTTP ${resp.code} ${resp.message}"
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            PingResult(
+                ok = false,
+                httpCode = 0,
+                latencyMs = System.currentTimeMillis() - start,
+                message = t.message ?: "Connection failed"
+            )
+        }
+    }
+
+    suspend fun fetchPendingFromSource(
+        source: SourceEntity,
+        jobId: String,
+        limit: Int = 12
+    ): ImportFetchResult = withContext(Dispatchers.IO) {
+        if (!source.termsConfirmed) {
+            return@withContext ImportFetchResult(
+                emptyList(),
+                "Source terms must be confirmed before importing."
+            )
+        }
+        return@withContext when (source.adapterType) {
+            "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
+            else -> fetchCustomJsonFeed(source, jobId, limit)
+        }
+    }
+
+    private fun fetchInternetArchivePublicDomain(
+        source: SourceEntity,
+        jobId: String,
+        limit: Int
+    ): ImportFetchResult {
+        val safeBase = source.apiEndpoint.ifBlank { INTERNET_ARCHIVE_SEARCH_URL }
+        if (!UrlSecurityValidator.isResolvedHostSafe(safeBase)) {
+            return ImportFetchResult(emptyList(), "Invalid or unsafe source URL")
+        }
+        return try {
+            val parsedUrl = safeBase.toHttpUrlOrNull()
+                ?: return ImportFetchResult(emptyList(), "Malformed endpoint URL")
+            val url = parsedUrl.newBuilder()
+                .apply {
+                    if (parsedUrl.queryParameter("output") == null) addQueryParameter("output", "json")
+                    if (parsedUrl.queryParameter("rows") == null) addQueryParameter("rows", limit.toString())
+                }
+                .build()
+
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "MY-MANGA-Android/1.0 (Public Domain Reader)")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return ImportFetchResult(emptyList(), "HTTP ${resp.code}: ${resp.message}")
+                }
+                val root = JSONObject(raw)
+                val docs = root.optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+                val items = mutableListOf<PendingContentEntity>()
+                for (i in 0 until minOf(docs.length(), limit)) {
+                    val doc = docs.optJSONObject(i) ?: continue
+                    val identifier = doc.optString("identifier").trim()
+                    if (identifier.isBlank()) continue
+                    val title = doc.optString("title").trim().ifBlank { identifier }
+                    val desc = extractStringOrArray(doc, "description")
+                    val creator = extractStringOrArray(doc, "creator")
+                    val subjects = extractStringOrArray(doc, "subject")
+                    val coverUrl = "https://archive.org/services/img/$identifier"
+                    val pageUrls = fetchArchivePageImages(identifier, maxPages = 12)
+
+                    items.add(
+                        PendingContentEntity(
+                            id = UUID.randomUUID().toString(),
+                            sourceId = source.id,
+                            sourceName = source.name,
+                            jobId = jobId,
+                            externalId = identifier,
+                            contentType = "manga",
+                            title = title,
+                            description = desc.ifBlank { "Public domain archive item ($identifier)." },
+                            coverUrl = coverUrl,
+                            author = creator.ifBlank { "Unknown" },
+                            artist = creator.ifBlank { "Unknown" },
+                            categoriesText = subjects.split(",", ";").take(4).joinToString(",") { it.trim() },
+                            licenseNote = "Internet Archive Public Domain / Open Collection",
+                            pageUrlsCsv = pageUrls.joinToString("\n"),
+                            status = "pending"
+                        )
+                    )
+                }
+                ImportFetchResult(items)
+            }
+        } catch (t: Throwable) {
+            ImportFetchResult(emptyList(), t.message ?: "Internet Archive fetch failed")
+        }
+    }
+
+    /**
+     * Reads real JPEG/PNG page files for an Internet Archive public-domain item if listed.
+     */
+    private fun fetchArchivePageImages(identifier: String, maxPages: Int): List<String> {
+        val metaUrl = "https://archive.org/metadata/$identifier"
+        if (!UrlSecurityValidator.isSafeHttpsUrl(metaUrl)) return emptyList()
+        return try {
+            val req = Request.Builder()
+                .url(metaUrl)
+                .header("User-Agent", "MY-MANGA-Android/1.0")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val files = json.optJSONArray("files") ?: return emptyList()
+                val pages = mutableListOf<String>()
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val name = f.optString("name")
+                    val lower = name.lowercase()
+                    if ((lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")) &&
+                        !lower.contains("thumb") && !lower.startsWith("__")
+                    ) {
+                        val safeName = name.replace(" ", "%20")
+                        pages.add("https://archive.org/download/$identifier/$safeName")
+                        if (pages.size >= maxPages) break
+                    }
+                }
+                pages
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Fetches a standard authorized JSON feed with shape:
+     * { "items": [ { "id", "title", "description", "cover_url", "author", "artist", "categories", "license", "pages": ["https://..."] } ] }
+     * Also accepts a raw top-level JSON array.
+     */
+    private fun fetchCustomJsonFeed(
+        source: SourceEntity,
+        jobId: String,
+        limit: Int
+    ): ImportFetchResult {
+        val endpoint = source.apiEndpoint.trim()
+        if (!UrlSecurityValidator.isResolvedHostSafe(endpoint)) {
+            return ImportFetchResult(emptyList(), "Blocked unsafe URL (must be public HTTPS)")
+        }
+        return try {
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("User-Agent", "MY-MANGA-Android/1.0")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return ImportFetchResult(emptyList(), "HTTP ${resp.code}: ${resp.message}")
+                }
+                val trimmed = raw.trim()
+                val array = when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    trimmed.startsWith("{") -> {
+                        val obj = JSONObject(trimmed)
+                        obj.optJSONArray("items")
+                            ?: obj.optJSONArray("data")
+                            ?: obj.optJSONArray("results")
+                            ?: JSONArray()
+                    }
+                    else -> return ImportFetchResult(emptyList(), "Response is not valid JSON")
+                }
+
+                val items = mutableListOf<PendingContentEntity>()
+                for (i in 0 until minOf(array.length(), limit)) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val extId = obj.optString("id")
+                        .ifBlank { obj.optString("external_id") }
+                        .ifBlank { obj.optString("slug") }
+                        .ifBlank { UUID.randomUUID().toString() }
+                    val title = obj.optString("title")
+                        .ifBlank { obj.optString("name") }
+                        .trim()
+                    if (title.isBlank()) continue
+                    val cover = obj.optString("cover_url")
+                        .ifBlank { obj.optString("cover") }
+                        .ifBlank { obj.optString("image") }
+                        .let { if (UrlSecurityValidator.isSafeHttpsUrl(it)) it else "" }
+                    val pagesArr = obj.optJSONArray("pages") ?: obj.optJSONArray("page_urls")
+                    val pageUrls = mutableListOf<String>()
+                    if (pagesArr != null) {
+                        for (p in 0 until pagesArr.length()) {
+                            val u = pagesArr.optString(p).trim()
+                            if (UrlSecurityValidator.isSafeHttpsUrl(u)) pageUrls.add(u)
+                        }
+                    }
+                    items.add(
+                        PendingContentEntity(
+                            id = UUID.randomUUID().toString(),
+                            sourceId = source.id,
+                            sourceName = source.name,
+                            jobId = jobId,
+                            externalId = extId,
+                            contentType = "manga",
+                            title = title,
+                            description = obj.optString("description").trim(),
+                            coverUrl = cover,
+                            author = obj.optString("author").trim(),
+                            artist = obj.optString("artist").trim(),
+                            categoriesText = extractStringOrArray(obj, "categories"),
+                            licenseNote = obj.optString("license").ifBlank { "Authorized JSON Feed" },
+                            pageUrlsCsv = pageUrls.joinToString("\n"),
+                            status = "pending"
+                        )
+                    )
+                }
+                ImportFetchResult(items)
+            }
+        } catch (t: Throwable) {
+            ImportFetchResult(emptyList(), t.message ?: "Custom JSON import failed")
+        }
+    }
+
+    private fun extractStringOrArray(obj: JSONObject, key: String): String {
+        val raw = obj.opt(key) ?: return ""
+        return when (raw) {
+            is String -> raw.trim()
+            is JSONArray -> buildList {
+                for (i in 0 until raw.length()) {
+                    val v = raw.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }.joinToString(", ")
+            else -> raw.toString().trim()
+        }
+    }
+
+    companion object {
+        const val INTERNET_ARCHIVE_BASE_URL = "https://archive.org"
+        const val INTERNET_ARCHIVE_SEARCH_URL =
+            "https://archive.org/advancedsearch.php?q=collection%3Acomics+AND+mediatype%3Atexts+AND+(manga+OR+comic)&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description&fl%5B%5D=creator&fl%5B%5D=subject&sort%5B%5D=downloads+desc&rows=10&page=1&output=json"
+    }
+}

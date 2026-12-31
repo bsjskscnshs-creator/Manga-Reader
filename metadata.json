@@ -1,0 +1,6 @@
+{
+  "name": "MY MANGA",
+  "description": "تطبيق احترافي لقراءة المانغا بواجهة عربية RTL داكنة فاخرة، مع قارئ متقدم ومكتبة بحث وإدارة مصادر وموافقة إدارية وتكامل Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

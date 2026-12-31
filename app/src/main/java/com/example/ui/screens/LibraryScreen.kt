@@ -1,0 +1,252 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.AppLanguage
+import com.example.core.LocalAppLanguage
+import com.example.core.LocalAppStrings
+import com.example.data.local.CategoryEntity
+import com.example.data.local.MangaEntity
+import com.example.ui.LibraryFilter
+import com.example.ui.LibrarySort
+import com.example.ui.components.EmptyArtworkState
+import com.example.ui.components.MangaCoverCard
+import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.ElevatedObsidian
+import com.example.ui.theme.HairlineSlate
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.SapphireBlue
+
+@Composable
+fun LibraryScreen(
+    mangaList: List<MangaEntity>,
+    categories: List<CategoryEntity>,
+    filter: LibraryFilter,
+    onQueryChange: (String) -> Unit,
+    onCategorySelect: (String?) -> Unit,
+    onStatusSelect: (String?) -> Unit,
+    onSortSelect: (LibrarySort) -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenManga: (String) -> Unit,
+    onOpenAdminSources: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val language = LocalAppLanguage.current
+
+    val filtered = remember(mangaList, filter) {
+        val q = filter.query.trim().lowercase()
+        val matched = mangaList.filter { m ->
+            val queryOk = q.isEmpty() ||
+                m.title.lowercase().contains(q) ||
+                m.author.lowercase().contains(q) ||
+                m.artist.lowercase().contains(q) ||
+                m.categoriesCsv.lowercase().contains(q)
+            val catOk = filter.categorySlug.isNullOrBlank() ||
+                m.categoriesCsv.lowercase().contains(filter.categorySlug.lowercase())
+            val statusOk = filter.status.isNullOrBlank() || m.status == filter.status
+            queryOk && catOk && statusOk
+        }
+        when (filter.sort) {
+            LibrarySort.LATEST -> matched.sortedByDescending { it.updatedAt }
+            LibrarySort.MOST_READ -> matched.sortedByDescending { it.viewsCount }
+            LibrarySort.TOP_RATED -> matched.sortedByDescending { it.ratingAvg }
+        }
+    }
+    val paged = filtered.take(filter.pageLimit)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBlack)
+    ) {
+        // Header + Search Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = strings.navLibrary,
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            OutlinedTextField(
+                value = filter.query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(strings.searchPlaceholder) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (filter.query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.cancel)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = ElevatedObsidian,
+                    unfocusedContainerColor = ElevatedObsidian,
+                    focusedBorderColor = ElectricViolet,
+                    unfocusedBorderColor = HairlineSlate
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("library_search_input")
+            )
+
+            // Status filter chips
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val statuses = listOf(
+                    null to strings.filterAll,
+                    "ongoing" to strings.filterOngoing,
+                    "completed" to strings.filterCompleted,
+                    "hiatus" to strings.filterHiatus
+                )
+                items(statuses) { (code, label) ->
+                    FilterChip(
+                        selected = filter.status == code,
+                        onClick = { onStatusSelect(code) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ElectricViolet,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = ElevatedObsidian
+                        ),
+                        modifier = Modifier.testTag("library_status_${code ?: "all"}")
+                    )
+                }
+            }
+
+            // Sort chips
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val sorts = listOf(
+                    LibrarySort.LATEST to strings.sortLatest,
+                    LibrarySort.MOST_READ to strings.sortMostRead,
+                    LibrarySort.TOP_RATED to strings.sortTopRated
+                )
+                items(sorts) { (sort, label) ->
+                    FilterChip(
+                        selected = filter.sort == sort,
+                        onClick = { onSortSelect(sort) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SapphireBlue,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = ElevatedObsidian
+                        ),
+                        modifier = Modifier.testTag("library_sort_${sort.name.lowercase()}")
+                    )
+                }
+            }
+
+            // Categories
+            if (categories.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = filter.categorySlug == null,
+                            onClick = { onCategorySelect(null) },
+                            label = { Text(strings.filterAll) }
+                        )
+                    }
+                    items(categories, key = { it.id }) { cat ->
+                        val label = when (language) {
+                            AppLanguage.AR -> cat.nameAr
+                            AppLanguage.EN -> cat.nameEn
+                            AppLanguage.FR -> cat.nameFr
+                        }
+                        FilterChip(
+                            selected = filter.categorySlug == cat.slug,
+                            onClick = { onCategorySelect(if (filter.categorySlug == cat.slug) null else cat.slug) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (paged.isEmpty()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                EmptyArtworkState(
+                    drawableRes = R.drawable.img_empty_library,
+                    title = strings.emptyLibraryTitle,
+                    body = if (mangaList.isEmpty()) strings.emptyLibraryBody else strings.emptySearchBody,
+                    primaryActionLabel = if (mangaList.isEmpty()) strings.heroActionSources else null,
+                    onPrimaryAction = if (mangaList.isEmpty()) onOpenAdminSources else null
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 152.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 100.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(paged, key = { it.id }) { manga ->
+                    MangaCoverCard(
+                        manga = manga,
+                        onClick = { onOpenManga(manga.id) }
+                    )
+                }
+                if (filtered.size > paged.size) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoadMore,
+                                border = BorderStroke(1.dp, ElectricViolet),
+                                modifier = Modifier.testTag("library_load_more")
+                            ) {
+                                Text(strings.loadMore)
+                            }
+                        }
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) { Spacer(modifier = Modifier.height(8.dp)) }
+            }
+        }
+    }
+}
