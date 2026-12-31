@@ -14,17 +14,33 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Prepare debug keystore if missing
+      - name: Generate debug keystore for all expected paths
         run: |
-          mkdir -p Manga-Reader
-          if [ ! -f Manga-Reader/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore Manga-Reader/debug.keystore \
-              -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass android -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          PATHS=(
+            "Manga-Reader/debug.keystore"
+            "app/debug.keystore"
+            "debug.keystore"
+          )
+          while IFS= read -r line; do
+            clean=$(echo "$line" | sed -E 's/.*file\("?([^")]+)"?\).*/\1/')
+            if [[ "$clean" == *"keystore"* ]]; then
+              PATHS+=("$clean")
+            fi
+          done < <(grep -rn "keystore" app/ Manga-Reader/ 2>/dev/null || true)
+
+          for p in "${PATHS[@]}"; do
+            if [[ "$p" != /* ]]; then
+              mkdir -p "$(dirname "$p")"
+              if [ ! -f "$p" ]; then
+                keytool -genkeypair -v \
+                  -keystore "$p" \
+                  -alias androiddebugkey \
+                  -keyalg RSA -keysize 2048 -validity 10000 \
+                  -storepass android -keypass android \
+                  -dname "CN=Android Debug,O=Android,C=US"
+              fi
+            fi
+          done
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       - name: Build Debug APK
