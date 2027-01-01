@@ -212,7 +212,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val importJobs by viewModel.importJobs.collectAsStateWithLifecycle(initialValue = emptyList())
     val reports by viewModel.reports.collectAsStateWithLifecycle(initialValue = emptyList())
     val totalChapters by viewModel.totalChaptersCount.collectAsStateWithLifecycle(initialValue = 0)
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap())
+    initialValue = emptyMap<String, Int>()
     val profilesCount by viewModel.profilesCount.collectAsStateWithLifecycle(initialValue = 0)
     val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle(initialValue = 0)
     val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle(initialValue = 0)
