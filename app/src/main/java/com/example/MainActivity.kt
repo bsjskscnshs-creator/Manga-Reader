@@ -341,7 +341,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 mangaList = approvedManga,
                                 latestChapters = visibleLatestChapters,
                                 categories = categories,
-                                history = history,
+                                history = history.orEmpty(),
                                 syncState = syncState,
                                 isBusy = isBusy,
                                 isRefreshing = isRefreshing,
@@ -392,7 +392,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                             MyListScreen(
                                 mangaList = approvedManga,
                                 favorites = favorites,
-                                history = history,
+                                history = history.orEmpty(),
                                 notifications = notifications,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
                                 onOpenReader = { mId, cId, p -> navController.navigate(Routes.reader(mId, cId, p)) },
