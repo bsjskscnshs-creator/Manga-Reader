@@ -103,9 +103,19 @@ fun MangaDetailScreen(
     val comments by viewModel.observeComments(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle()
+    val globalArabicOnly by viewModel.arabicOnlyPreference.collectAsStateWithLifecycle()
 
     var commentText by remember { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
+    var chapterArabicOnly by remember(mangaId, globalArabicOnly) { mutableStateOf(globalArabicOnly) }
+
+    val displayedChapters = remember(chapters, chapterArabicOnly) {
+        if (chapterArabicOnly) {
+            chapters.filter { it.language.equals("ar", ignoreCase = true) }
+        } else {
+            chapters
+        }
+    }
 
     LaunchedEffect(mangaId) {
         viewModel.recordView(mangaId)
@@ -117,7 +127,7 @@ fun MangaDetailScreen(
 
     LaunchedEffect(currentManga.id, chapters.size) {
         if (isMangaDexWork && chapters.isEmpty() && !currentManga.externalId.isNullOrBlank()) {
-            viewModel.syncChaptersForManga(currentManga, silentIfNone = true)
+            viewModel.syncChaptersForManga(currentManga, arabicOnly = globalArabicOnly, silentIfNone = true)
         }
     }
     val similar = remember(allManga, currentManga) {
@@ -264,7 +274,7 @@ fun MangaDetailScreen(
                 }
 
                 // Primary Read Button
-                val targetChapter = history?.let { h -> chapters.firstOrNull { it.id == h.chapterId } } ?: chapters.lastOrNull()
+                val targetChapter = history?.let { h -> displayedChapters.firstOrNull { it.id == h.chapterId } } ?: displayedChapters.lastOrNull()
                 if (targetChapter != null) {
                     Button(
                         onClick = {
@@ -391,53 +401,104 @@ fun MangaDetailScreen(
 
         // Chapters List
         item {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SectionHeader(
-                    title = "${strings.chapters} (${chapters.size})",
-                    modifier = Modifier.weight(1f)
-                )
-                if (isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = { viewModel.syncChaptersForManga(currentManga) },
-                        enabled = !isSyncingChapters,
-                        border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.5f)),
-                        modifier = Modifier.testTag("detail_sync_chapters_btn")
-                    ) {
-                        if (isSyncingChapters) {
-                            CircularProgressIndicator(
-                                color = AuroraCyan,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionHeader(
+                        title = "${strings.chapters} (${displayedChapters.size})",
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncChaptersForManga(currentManga, arabicOnly = chapterArabicOnly) },
+                            enabled = !isSyncingChapters,
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("detail_sync_chapters_btn")
+                        ) {
+                            if (isSyncingChapters) {
+                                CircularProgressIndicator(
+                                    color = AuroraCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (isSyncingChapters) strings.syncingChapters else strings.syncChapters,
+                                color = AuroraCyan
                             )
-                        } else {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (isSyncingChapters) strings.syncingChapters else strings.syncChapters,
-                            color = AuroraCyan
-                        )
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !chapterArabicOnly,
+                        onClick = { chapterArabicOnly = false },
+                        label = { Text(strings.filterAll) },
+                        modifier = Modifier.testTag("detail_ch_lang_all")
+                    )
+                    FilterChip(
+                        selected = chapterArabicOnly,
+                        onClick = { chapterArabicOnly = true },
+                        label = { Text(strings.filterArabicOnly) },
+                        modifier = Modifier.testTag("detail_ch_lang_ar")
+                    )
                 }
             }
         }
-        if (chapters.isEmpty()) {
+        if (displayedChapters.isEmpty()) {
             item {
-                Text(
-                    text = if (isSyncingChapters) strings.syncingChapters else strings.noChaptersYet,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
+                if (chapterArabicOnly && !isSyncingChapters) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StatusAmber.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("no_arabic_chapters_notice")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = strings.noArabicChaptersNotice,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StatusAmber
+                            )
+                            if (chapters.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { chapterArabicOnly = false },
+                                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
+                                    modifier = Modifier.testTag("show_all_languages_btn")
+                                ) {
+                                    Text(strings.showAllLanguages, color = StatusAmber)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (isSyncingChapters) strings.syncingChapters else strings.noChaptersYet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
             }
         } else {
-            items(chapters, key = { it.id }) { ch ->
+            items(displayedChapters, key = { it.id }) { ch ->
                 val isLastRead = history?.chapterId == ch.id
                 val pubDate = remember(ch.publishedAt) {
                     if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""

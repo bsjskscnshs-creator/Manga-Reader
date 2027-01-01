@@ -64,10 +64,15 @@ class PreferencesManager(private val context: Context) {
         val AVATAR_URL = stringPreferencesKey("sb_avatar_url")
         val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
         val PKCE_VERIFIER = stringPreferencesKey("sb_pkce_verifier")
+        val ARABIC_ONLY_FILTER = booleanPreferencesKey("arabic_only_filter")
     }
 
     val language: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[Keys.LANGUAGE])
+    }
+
+    val arabicOnlyFilter: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.ARABIC_ONLY_FILTER] ?: false
     }
 
     val readerSettings: Flow<ReaderSettings> = context.dataStore.data.map { prefs ->
@@ -96,6 +101,10 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setLanguage(lang: AppLanguage) {
         context.dataStore.edit { it[Keys.LANGUAGE] = lang.code }
+    }
+
+    suspend fun setArabicOnlyFilter(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ARABIC_ONLY_FILTER] = enabled }
     }
 
     suspend fun setReaderMode(mode: ReaderMode) {

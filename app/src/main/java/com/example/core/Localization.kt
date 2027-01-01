@@ -194,7 +194,14 @@ data class AppStrings(
     val batchSize: String,
     val offsetLabel: String,
     val importQueryHint: String,
-    val mangadexAttribution: String
+    val mangadexAttribution: String,
+    val filterArabicOnly: String,
+    val noArabicChaptersNotice: String,
+    val showAllLanguages: String,
+    val arabicOnlyImportLabel: String,
+    val noArabicChaptersSyncMsg: String,
+    val originalTitleLabel: String,
+    val remoteSyncWarning: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -369,7 +376,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         batchSize = "عدد الأعمال",
         offsetLabel = "الإزاحة (Offset)",
         importQueryHint = "بحث بالاسم (اختياري، اتركه فارغاً لجلب الأشهر)",
-        mangadexAttribution = "المصدر: MangaDex API v5 — بيانات وفصول حقيقية"
+        mangadexAttribution = "المصدر: MangaDex API v5 — بيانات وفصول حقيقية",
+        filterArabicOnly = "العربية فقط",
+        noArabicChaptersNotice = "لا تتوفر فصول عربية لهذا العمل حالياً.",
+        showAllLanguages = "عرض جميع اللغات",
+        arabicOnlyImportLabel = "العربية فقط (أعمال وفصول عربية)",
+        noArabicChaptersSyncMsg = "لا تتوفر فصول عربية لهذا العمل على MangaDex حالياً.",
+        originalTitleLabel = "العنوان الأصلي / البديل",
+        remoteSyncWarning = "حُفظ محلياً، لكن تعذرت المزامنة مع Supabase: "
     )
 
     AppLanguage.EN -> AppStrings(
@@ -543,7 +557,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         batchSize = "Batch count",
         offsetLabel = "Offset",
         importQueryHint = "Search title (optional, empty fetches most popular)",
-        mangadexAttribution = "Source: MangaDex API v5 — real metadata & chapters"
+        mangadexAttribution = "Source: MangaDex API v5 — real metadata & chapters",
+        filterArabicOnly = "Arabic only",
+        noArabicChaptersNotice = "No Arabic chapters available for this title yet.",
+        showAllLanguages = "Show all languages",
+        arabicOnlyImportLabel = "Arabic only (works & chapters)",
+        noArabicChaptersSyncMsg = "No Arabic chapters available on MangaDex for this title.",
+        originalTitleLabel = "Original / Alt Title",
+        remoteSyncWarning = "Saved locally, but Supabase sync failed: "
     )
 
     AppLanguage.FR -> AppStrings(
@@ -717,7 +738,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         batchSize = "Nombre",
         offsetLabel = "Décalage",
         importQueryHint = "Titre (optionnel, vide = plus populaires)",
-        mangadexAttribution = "Source : MangaDex API v5 — contenu réel"
+        mangadexAttribution = "Source : MangaDex API v5 — contenu réel",
+        filterArabicOnly = "Arabe uniquement",
+        noArabicChaptersNotice = "Aucun chapitre arabe disponible pour le moment.",
+        showAllLanguages = "Toutes les langues",
+        arabicOnlyImportLabel = "Arabe uniquement (œuvres et chapitres)",
+        noArabicChaptersSyncMsg = "Aucun chapitre arabe disponible sur MangaDex.",
+        originalTitleLabel = "Titre original / alternatif",
+        remoteSyncWarning = "Enregistré localement, échec sync Supabase : "
     )
 }
 

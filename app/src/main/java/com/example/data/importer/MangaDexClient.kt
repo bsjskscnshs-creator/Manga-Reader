@@ -33,7 +33,9 @@ data class MangaDexMangaDto(
     val status: String,
     val originalLanguage: String,
     val originCountry: String,
-    val year: Int?
+    val year: Int?,
+    val hasArabicTitle: Boolean = false,
+    val hasArabicDescription: Boolean = false
 )
 
 data class MangaDexSearchResult(
@@ -89,7 +91,8 @@ class MangaDexClient(
         statuses: List<String> = emptyList(),
         sort: String = "followedCount", // followedCount | latestUploadedChapter | rating | createdAt
         limit: Int = 20,
-        offset: Int = 0
+        offset: Int = 0,
+        availableTranslatedLanguages: List<String> = emptyList()
     ): Result<MangaDexSearchResult> = withContext(Dispatchers.IO) {
         val base = "$API_BASE_URL/manga".toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex URL"))
@@ -120,6 +123,9 @@ class MangaDexClient(
         originalLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
             builder.addQueryParameter("originalLanguage[]", lang)
         }
+        availableTranslatedLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
+            builder.addQueryParameter("availableTranslatedLanguage[]", lang)
+        }
         includedTagIds.map { it.trim() }.filter { it.isNotBlank() }.forEach { tagId ->
             builder.addQueryParameter("includedTags[]", tagId)
         }
@@ -136,12 +142,14 @@ class MangaDexClient(
         mangaExternalId: String,
         translatedLanguages: List<String> = listOf("ar", "en"),
         limit: Int = 100,
-        offset: Int = 0
+        offset: Int = 0,
+        arabicOnly: Boolean = false
     ): Result<List<MangaDexChapterDto>> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex ID"))
         val base = "$API_BASE_URL/manga/$cleanId/feed".toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex feed URL"))
+        val effectiveLanguages = if (arabicOnly) listOf("ar") else translatedLanguages
         val builder = base.newBuilder()
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
             .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
@@ -152,7 +160,7 @@ class MangaDexClient(
             .addQueryParameter("includeEmptyPages", "0")
             .addQueryParameter("includeExternalUrl", "0")
 
-        translatedLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
+        effectiveLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
             builder.addQueryParameter("translatedLanguage[]", lang)
         }
 
@@ -298,12 +306,19 @@ class MangaDexClient(
             if (id.isBlank()) return null
             val attrs = obj.optJSONObject("attributes") ?: return null
             val titleObj = attrs.optJSONObject("title")
-            val primaryTitle = pickLocalizedText(titleObj, listOf("ar", "en", "ja-ro", "ko-ro", "zh-ro"))
-            val altTitlesList = extractAltTitles(titleObj, attrs.optJSONArray("altTitles"))
-            val resolvedTitle = primaryTitle.ifBlank { altTitlesList.firstOrNull().orEmpty() }
+            val altArray = attrs.optJSONArray("altTitles")
+            val arabicFromTitle = titleObj?.optString("ar").orEmpty().trim()
+            val arabicFromAlt = extractLocalizedFromAltTitles(altArray, listOf("ar", "ar-sa", "ar-eg"))
+            val arabicTitle = arabicFromTitle.ifBlank { arabicFromAlt }
+            val fallbackTitle = pickLocalizedText(titleObj, listOf("en", "ja-ro", "ko-ro", "zh-ro"))
+            val altTitlesList = extractAltTitles(titleObj, altArray)
+            // Prioritize Arabic title from either title["ar"] or altTitles[{"ar": ...}], keeping original titles in altTitles
+            val resolvedTitle = arabicTitle.ifBlank { fallbackTitle }.ifBlank { altTitlesList.firstOrNull().orEmpty() }
             if (resolvedTitle.isBlank()) return null
 
-            val description = pickLocalizedText(attrs.optJSONObject("description"), listOf("ar", "en", "fr"))
+            val descObj = attrs.optJSONObject("description")
+            val hasArabicDesc = !descObj?.optString("ar").isNullOrBlank()
+            val description = pickLocalizedText(descObj, listOf("ar", "en", "fr"))
                 .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1") // strip markdown links cleanly
                 .trim()
 
@@ -364,7 +379,9 @@ class MangaDexClient(
                 status = status,
                 originalLanguage = originalLanguage,
                 originCountry = originCountry,
-                year = year
+                year = year,
+                hasArabicTitle = arabicTitle.isNotBlank(),
+                hasArabicDescription = hasArabicDesc
             )
         }
 
@@ -468,6 +485,18 @@ class MangaDexClient(
             return ""
         }
 
+        private fun extractLocalizedFromAltTitles(altArray: JSONArray?, priority: List<String>): String {
+            if (altArray == null || altArray.length() == 0) return ""
+            for (lang in priority) {
+                for (i in 0 until altArray.length()) {
+                    val entry = altArray.optJSONObject(i) ?: continue
+                    val v = entry.optString(lang).trim()
+                    if (v.isNotBlank()) return v
+                }
+            }
+            return ""
+        }
+
         private fun extractAltTitles(titleObj: JSONObject?, altArray: JSONArray?): List<String> {
             val list = mutableListOf<String>()
             if (titleObj != null) {
@@ -488,6 +517,10 @@ class MangaDexClient(
                 }
             }
             return list.distinct()
+        }
+
+        fun containsArabicScript(text: String): Boolean {
+            return text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' || ch in '\u08A0'..'\u08FF' }
         }
 
         private fun parseIsoUtcMillis(value: String): Long {

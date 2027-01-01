@@ -135,6 +135,10 @@ CREATE TABLE IF NOT EXISTS public.manga (
 -- Safe migrations for existing deployments
 ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS origin_country TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS original_language TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS title_alt TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS content_type TEXT NOT NULL DEFAULT 'manga';
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS chapters_count INT NOT NULL DEFAULT 0;
+ALTER TABLE public.manga ADD COLUMN IF NOT EXISTS license_note TEXT NOT NULL DEFAULT '';
 
 -- ----------------------------------------------------------------------------
 -- 6. MANGA <-> CATEGORIES (Many-to-Many)
@@ -458,21 +462,31 @@ CREATE POLICY "admin_roles_read_own_or_admin" ON public.admin_roles FOR SELECT U
 CREATE POLICY "admin_roles_manage_super" ON public.admin_roles FOR ALL USING (public.is_super_admin()) WITH CHECK (public.is_super_admin());
 
 -- Categories
+DROP POLICY IF EXISTS "categories_read_all" ON public.categories;
+DROP POLICY IF EXISTS "categories_admin_write" ON public.categories;
 CREATE POLICY "categories_read_all" ON public.categories FOR SELECT USING (true);
 CREATE POLICY "categories_admin_write" ON public.categories FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 
--- Manga (public sees ONLY approved content)
+-- Manga (ALL users — guests & new accounts — see approved content; admins see & manage all)
+DROP POLICY IF EXISTS "manga_read_approved_or_admin" ON public.manga;
+DROP POLICY IF EXISTS "manga_admin_write" ON public.manga;
 CREATE POLICY "manga_read_approved_or_admin" ON public.manga FOR SELECT USING (approval_status = 'approved' OR public.is_admin());
 CREATE POLICY "manga_admin_write" ON public.manga FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 
 -- Manga Categories
+DROP POLICY IF EXISTS "manga_categories_read_all" ON public.manga_categories;
+DROP POLICY IF EXISTS "manga_categories_admin_write" ON public.manga_categories;
 CREATE POLICY "manga_categories_read_all" ON public.manga_categories FOR SELECT USING (true);
 CREATE POLICY "manga_categories_admin_write" ON public.manga_categories FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 
--- Chapters & Pages
+-- Chapters & Pages (ALL users — guests & new accounts — see approved chapters/pages)
+DROP POLICY IF EXISTS "chapters_read_approved_or_admin" ON public.chapters;
+DROP POLICY IF EXISTS "chapters_admin_write" ON public.chapters;
 CREATE POLICY "chapters_read_approved_or_admin" ON public.chapters FOR SELECT USING (approval_status = 'approved' OR public.is_admin());
 CREATE POLICY "chapters_admin_write" ON public.chapters FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS "pages_read_approved_or_admin" ON public.chapter_pages;
+DROP POLICY IF EXISTS "pages_admin_write" ON public.chapter_pages;
 CREATE POLICY "pages_read_approved_or_admin" ON public.chapter_pages FOR SELECT USING (
     EXISTS (
         SELECT 1 FROM public.chapters c

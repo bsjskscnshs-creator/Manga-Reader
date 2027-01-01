@@ -63,6 +63,7 @@ fun MangaEditorDialog(
 ) {
     val strings = LocalAppStrings.current
     var title by remember { mutableStateOf(existing?.title.orEmpty()) }
+    var titleAlt by remember { mutableStateOf(existing?.titleAlt.orEmpty()) }
     var description by remember { mutableStateOf(existing?.description.orEmpty()) }
     var author by remember { mutableStateOf(existing?.author.orEmpty()) }
     var artist by remember { mutableStateOf(existing?.artist.orEmpty()) }
@@ -88,6 +89,7 @@ fun MangaEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = titleAlt, onValueChange = { titleAlt = it }, label = { Text(strings.originalTitleLabel) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                 OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text(strings.author) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text(strings.artist) }, modifier = Modifier.fillMaxWidth())
@@ -132,6 +134,7 @@ fun MangaEditorDialog(
                 onClick = {
                     val entity = (existing ?: MangaEntity(id = UUID.randomUUID().toString(), title = title.trim())).copy(
                         title = title.trim(),
+                        titleAlt = titleAlt.trim(),
                         description = description.trim(),
                         author = author.trim(),
                         artist = artist.trim(),
@@ -301,6 +304,7 @@ fun EditPendingDialog(
 ) {
     val strings = LocalAppStrings.current
     var title by remember { mutableStateOf(item.title) }
+    var titleAlt by remember { mutableStateOf(item.titleAlt) }
     var description by remember { mutableStateOf(item.description) }
     var author by remember { mutableStateOf(item.author) }
     var categories by remember { mutableStateOf(item.categoriesText) }
@@ -312,6 +316,7 @@ fun EditPendingDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = titleAlt, onValueChange = { titleAlt = it }, label = { Text(strings.originalTitleLabel) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text(strings.author) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = categories, onValueChange = { categories = it }, label = { Text("Categories") }, modifier = Modifier.fillMaxWidth())
@@ -320,7 +325,7 @@ fun EditPendingDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(item.copy(title = title.trim(), description = description.trim(), author = author.trim(), categoriesText = categories.trim()))
+                    onSave(item.copy(title = title.trim(), titleAlt = titleAlt.trim(), description = description.trim(), author = author.trim(), categoriesText = categories.trim()))
                 }
             ) { Text(strings.save) }
         },
@@ -403,7 +408,8 @@ fun MangaDexBulkImportDialog(
         sort: String,
         limit: Int,
         offset: Int,
-        publishImmediately: Boolean
+        publishImmediately: Boolean,
+        arabicOnly: Boolean
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -415,6 +421,7 @@ fun MangaDexBulkImportDialog(
     var batchSizeStr by remember { mutableStateOf("20") }
     var offsetStr by remember { mutableStateOf("0") }
     var publishImmediately by remember { mutableStateOf(true) }
+    var arabicOnly by remember { mutableStateOf(true) }
 
     val genreTags = remember(availableTags) {
         availableTags.filter { it.group == "genre" }.take(24)
@@ -512,6 +519,14 @@ fun MangaDexBulkImportDialog(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = arabicOnly,
+                        onCheckedChange = { arabicOnly = it },
+                        modifier = Modifier.testTag("mdx_arabic_only_checkbox")
+                    )
+                    Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
                     Text(strings.publishImmediately, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -537,7 +552,8 @@ fun MangaDexBulkImportDialog(
                         selectedSort,
                         limit,
                         offset,
-                        publishImmediately
+                        publishImmediately,
+                        arabicOnly
                     )
                 },
                 modifier = Modifier.testTag("mdx_confirm_import_btn")

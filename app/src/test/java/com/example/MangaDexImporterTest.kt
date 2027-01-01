@@ -191,9 +191,11 @@ class MangaDexImporterTest {
         val jp = result.items[0]
         assertEquals("JP", jp.originCountry)
         assertEquals("ja", jp.originalLanguage)
-        assertEquals("Blue Blade", jp.title)
+        // Arabic title inside altTitles is promoted as primary title while English stays in altTitles
+        assertEquals("النصل الأزرق", jp.title)
+        assertTrue(jp.hasArabicTitle)
+        assertTrue(jp.altTitles.contains("Blue Blade"))
         assertTrue(jp.altTitles.contains("青い刃"))
-        assertTrue(jp.altTitles.contains("النصل الأزرق"))
         assertEquals("https://uploads.mangadex.org/covers/jp-manga-001/cover1.jpg.512.jpg", jp.coverUrl)
         assertEquals("Kenji Sato", jp.author)
         assertEquals("Hana Mori", jp.artist)
@@ -201,6 +203,8 @@ class MangaDexImporterTest {
         assertEquals(listOf("Action", "Fantasy"), jp.tags)
 
         assertEquals("KR", result.items[1].originCountry)
+        assertEquals("Shadow Hunter", result.items[1].title)
+        assertFalse(result.items[1].hasArabicTitle)
         assertEquals("CN", result.items[2].originCountry)
     }
 
@@ -314,11 +318,12 @@ class MangaDexImporterTest {
             assertEquals(0, job2.itemsQueued)
             assertEquals(3, job2.duplicatesSkipped)
 
-            // 3. Verify chapters were synced for JP manga
+            // 3. Verify chapters were synced for JP manga & Arabic title promoted
             val jpManga = db.mangaDao().findBySourceExternal(SourceImporterEngine.MANGADEX_SOURCE_ID, "jp-manga-001")!!
             assertEquals("JP", jpManga.originCountry)
+            assertEquals("النصل الأزرق", jpManga.title)
             assertEquals(2, jpManga.chaptersCount)
-            assertTrue(jpManga.titleAlt.contains("النصل الأزرق"))
+            assertTrue(jpManga.titleAlt.contains("Blue Blade"))
 
             // 4. First chapter open fetches @Home pages dynamically and caches them
             val ch = db.chapterDao().findBySourceExternal(SourceImporterEngine.MANGADEX_SOURCE_ID, "ch-valid-ar-1")!!
@@ -340,5 +345,43 @@ class MangaDexImporterTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun arabicOnlySearchAndFeed_sendStrictlyArabicLanguageQueryParams() = runBlocking {
+        val capturedUrls = mutableListOf<String>()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                capturedUrls.add(req.url.toString())
+                val body = if (req.url.encodedPath.endsWith("/feed")) {
+                    """{"result":"ok","data":[]}"""
+                } else {
+                    sampleSearchJson
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val mdx = MangaDexClient(
+            httpClient = fakeClient,
+            resolveHostCheck = false,
+            minRequestIntervalMs = 0L
+        )
+        mdx.searchManga(availableTranslatedLanguages = listOf("ar"), limit = 5).getOrThrow()
+        val chapters = mdx.fetchChapters(mangaExternalId = "jp-manga-001", arabicOnly = true).getOrThrow()
+
+        assertTrue(chapters.isEmpty())
+        assertTrue(capturedUrls[0].contains("availableTranslatedLanguage%5B%5D=ar") || capturedUrls[0].contains("availableTranslatedLanguage[]=ar"))
+        assertTrue(capturedUrls[1].contains("translatedLanguage%5B%5D=ar") || capturedUrls[1].contains("translatedLanguage[]=ar"))
+        assertFalse(capturedUrls[1].contains("=en"))
+        assertTrue(MangaDexClient.containsArabicScript("النصل الأزرق"))
+        assertFalse(MangaDexClient.containsArabicScript("Blue Blade"))
     }
 }

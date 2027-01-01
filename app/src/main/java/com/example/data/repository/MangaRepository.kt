@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -220,23 +221,30 @@ class MangaRepository(
             if (mapped.isNotEmpty()) categoryDao.upsertAll(mapped)
         }
 
+        val fetchedMangaIds = mutableSetOf<String>()
         supabase.getTable(
             "manga",
             mapOf(
                 "select" to "*",
                 "approval_status" to "eq.approved",
                 "order" to "updated_at.desc",
-                "limit" to "100"
+                "limit" to "200"
             ),
             token
         ).onSuccess { arr ->
             val mapped = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    add(o.toMangaEntity())
+                    val entity = o.toMangaEntity()
+                    if (entity.id.isNotBlank()) {
+                        fetchedMangaIds.add(entity.id)
+                        add(entity)
+                    }
                 }
             }
             if (mapped.isNotEmpty()) mangaDao.upsertAll(mapped)
+        }.onFailure { err ->
+            Log.w("MangaRepository", "Failed to sync approved manga from Supabase: ${err.message}")
         }
 
         supabase.getTable(
@@ -245,33 +253,52 @@ class MangaRepository(
                 "select" to "*",
                 "approval_status" to "eq.approved",
                 "order" to "published_at.desc",
-                "limit" to "100"
+                "limit" to "500"
             ),
             token
         ).onSuccess { arr ->
             val mapped = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val mangaId = o.optString("manga_id")
+                    if (mangaId.isBlank()) continue
+                    if (mangaId !in fetchedMangaIds && mangaDao.getMangaById(mangaId) == null) continue
+                    val chId = o.optString("id")
+                    if (chId.isBlank()) continue
                     add(
                         ChapterEntity(
-                            id = o.optString("id"),
-                            mangaId = o.optString("manga_id"),
+                            id = chId,
+                            mangaId = mangaId,
                             chapterNumber = o.optDouble("chapter_number", 1.0),
                             title = o.optString("title"),
-                            language = o.optString("language", "ar"),
+                            language = o.optString("language", "ar").ifBlank { "ar" },
                             pagesCount = o.optInt("pages_count", 0),
                             viewsCount = o.optLong("views_count", 0),
                             approvalStatus = o.optString("approval_status", "approved"),
                             sourceId = o.optString("source_id").ifBlank { null },
                             externalId = o.optString("external_id").ifBlank { null },
+                            externalUrl = o.optString("external_url"),
                             publishedAt = parseIsoMillis(o.optString("published_at"))
                         )
                     )
                 }
             }
-            if (mapped.isNotEmpty()) chapterDao.upsertAll(mapped)
+            if (mapped.isNotEmpty()) {
+                chapterDao.upsertAll(mapped)
+                // Recompute chapter counts locally so cards stay accurate even if remote chapters_count lagged
+                mapped.map { it.mangaId }.distinct().forEach { mid ->
+                    val count = chapterDao.countForManga(mid)
+                    val latestAt = chapterDao.latestPublishedAtForManga(mid) ?: System.currentTimeMillis()
+                    mangaDao.updateChapterStats(mid, count, latestAt)
+                }
+            }
+        }.onFailure { err ->
+            Log.w("MangaRepository", "Failed to sync approved chapters from Supabase: ${err.message}")
         }
     }
+
+    fun observeMangaIdsWithLanguage(language: String): Flow<Set<String>> =
+        chapterDao.observeMangaIdsWithLanguage(language.trim().lowercase()).map { it.toSet() }
 
     private suspend fun syncUserDataFromSupabase(session: StoredSession) {
         fetchAndApplyOwnProfile(session)
@@ -885,9 +912,60 @@ class MangaRepository(
         val saved = item.copy(coverUrl = finalCover, updatedAt = System.currentTimeMillis())
         mangaDao.upsert(saved)
         if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
-            supabase.upsertRow("manga", saved.toJson(), session.accessToken, onConflict = "id")
+            val remoteRes = upsertMangaRemote(saved, session.accessToken)
+            if (remoteRes.isFailure) {
+                val err = remoteRes.exceptionOrNull()
+                Log.w("MangaRepository", "Remote upsertManga failed for ${saved.id}: ${err?.message}")
+                return Result.failure(err ?: IllegalStateException("Supabase manga sync failed"))
+            }
         }
         return Result.success(saved)
+    }
+
+    internal suspend fun upsertMangaRemote(saved: MangaEntity, accessToken: String): Result<Unit> {
+        val fullRes = supabase.upsertRow("manga", saved.toJson(), accessToken, onConflict = "id")
+        if (fullRes.isSuccess) return Result.success(Unit)
+        val errMsg = fullRes.exceptionOrNull()?.message.orEmpty()
+        val isMissingColumn = errMsg.contains("42703") ||
+            errMsg.contains("origin_country", ignoreCase = true) ||
+            errMsg.contains("original_language", ignoreCase = true) ||
+            errMsg.contains("does not exist", ignoreCase = true) ||
+            errMsg.contains("column", ignoreCase = true)
+        if (!isMissingColumn) {
+            return Result.failure(fullRes.exceptionOrNull() ?: IllegalStateException("Supabase upsert failed"))
+        }
+        // Fallback payload without newer optional columns so publishing still works before SQL migration runs
+        return supabase.upsertRow("manga", saved.toLegacyJson(), accessToken, onConflict = "id")
+            .map { Unit }
+    }
+
+    internal suspend fun upsertChapterRemote(chapter: ChapterEntity, accessToken: String): Result<Unit> {
+        val remoteId = toRemoteUuid(chapter.id, chapter.externalId)
+        val payload = JSONObject()
+            .put("id", remoteId)
+            .put("manga_id", chapter.mangaId)
+            .put("chapter_number", chapter.chapterNumber)
+            .put("title", chapter.title)
+            .put("language", chapter.language.ifBlank { "ar" })
+            .put("pages_count", chapter.pagesCount)
+            .put("approval_status", chapter.approvalStatus.ifBlank { "approved" })
+            .put("external_id", chapter.externalId.orEmpty())
+            .put("external_url", chapter.externalUrl)
+        val res = supabase.upsertRow("chapters", payload, accessToken, onConflict = "id")
+        if (res.isSuccess) return Result.success(Unit)
+        val msg = res.exceptionOrNull()?.message.orEmpty()
+        if (msg.contains("external_url", ignoreCase = true) || msg.contains("42703")) {
+            val legacy = JSONObject()
+                .put("id", remoteId)
+                .put("manga_id", chapter.mangaId)
+                .put("chapter_number", chapter.chapterNumber)
+                .put("title", chapter.title)
+                .put("language", chapter.language.ifBlank { "ar" })
+                .put("pages_count", chapter.pagesCount)
+                .put("approval_status", chapter.approvalStatus.ifBlank { "approved" })
+            return supabase.upsertRow("chapters", legacy, accessToken, onConflict = "id").map { Unit }
+        }
+        return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Supabase chapter upsert failed"))
     }
 
     suspend fun deleteManga(id: String) {
@@ -952,19 +1030,9 @@ class MangaRepository(
         }
 
         if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
-            supabase.upsertRow(
-                "chapters",
-                JSONObject()
-                    .put("id", savedChapter.id)
-                    .put("manga_id", savedChapter.mangaId)
-                    .put("chapter_number", savedChapter.chapterNumber)
-                    .put("title", savedChapter.title)
-                    .put("language", savedChapter.language)
-                    .put("pages_count", savedChapter.pagesCount)
-                    .put("approval_status", savedChapter.approvalStatus),
-                session.accessToken,
-                onConflict = "id"
-            )
+            upsertChapterRemote(savedChapter, session.accessToken).onFailure { err ->
+                Log.w("MangaRepository", "Remote chapter upsert failed: ${err.message}")
+            }
         }
         return Result.success(savedChapter)
     }
@@ -1116,7 +1184,8 @@ class MangaRepository(
         sort: String = "followedCount",
         limit: Int = 20,
         offset: Int = 0,
-        publishImmediately: Boolean = false
+        publishImmediately: Boolean = false,
+        arabicOnly: Boolean = false
     ): ImportJobEntity {
         val source = ensureMangaDexSource()
         val jobId = UUID.randomUUID().toString()
@@ -1138,7 +1207,8 @@ class MangaRepository(
             statuses = statuses,
             sort = sort,
             limit = limit,
-            offset = offset
+            offset = offset,
+            arabicOnly = arabicOnly
         )
 
         if (fetchResult.errorMessage != null && fetchResult.fetchedItems.isEmpty()) {
@@ -1164,7 +1234,7 @@ class MangaRepository(
             }
             adminDao.upsertPending(item)
             if (publishImmediately) {
-                approvePending(item).onFailure { err ->
+                approvePending(item, arabicOnly = arabicOnly).onFailure { err ->
                     errors.add("${item.title}: ${err.message}")
                 }
             }
@@ -1191,10 +1261,10 @@ class MangaRepository(
     }
 
     /**
-     * Fetches and persists real chapters for a MangaDex-backed manga.
-     * Skips external-only / 0-page chapters. Deduplicates by (sourceId, externalId).
+     * Fetches and persists real chapters for a MangaDex-backed manga (Room + Supabase for admins).
+     * When [arabicOnly] is true, fetches strictly Arabic (`ar`) chapters and never silently falls back to English.
      */
-    suspend fun syncChaptersForManga(manga: MangaEntity): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun syncChaptersForManga(manga: MangaEntity, arabicOnly: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
         val externalId = manga.externalId?.trim().orEmpty()
         val sourceId = manga.sourceId?.trim().orEmpty()
         if (externalId.isBlank() || !isMangaDexSource(sourceId)) {
@@ -1202,8 +1272,9 @@ class MangaRepository(
         }
         val fetched = importer.mangaDexClient.fetchChapters(
             mangaExternalId = externalId,
-            translatedLanguages = listOf("ar", "en"),
-            limit = 100
+            translatedLanguages = if (arabicOnly) listOf("ar") else listOf("ar", "en"),
+            limit = 100,
+            arabicOnly = arabicOnly
         ).getOrElse { err ->
             return@withContext Result.failure(err)
         }
@@ -1213,7 +1284,6 @@ class MangaRepository(
         for (dto in fetched) {
             val existing = chapterDao.findBySourceExternal(sourceId, dto.externalId)
             if (existing != null) {
-                // Keep cached pages metadata, refresh title/pagesCount if needed
                 continue
             }
             val chapterId = "mdx-${dto.externalId}"
@@ -1244,8 +1314,22 @@ class MangaRepository(
         val latestAt = chapterDao.latestPublishedAtForManga(manga.id) ?: System.currentTimeMillis()
         mangaDao.updateChapterStats(manga.id, total, latestAt, System.currentTimeMillis())
 
+        // Push newly synced chapters to Supabase so ALL users & new accounts see them
+        val session = preferences.getSessionSnapshot()
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured && toInsert.isNotEmpty()) {
+            toInsert.forEach { ch ->
+                upsertChapterRemote(ch, session.accessToken).onFailure { err ->
+                    Log.w("MangaRepository", "Remote chapter sync failed for ${ch.id}: ${err.message}")
+                }
+            }
+            val updatedManga = mangaDao.getMangaById(manga.id)
+            if (updatedManga != null) {
+                upsertMangaRemote(updatedManga, session.accessToken)
+            }
+        }
+
         if (addedCount > 0) {
-            val uid = preferences.getSessionSnapshot().userId.ifBlank { "local" }
+            val uid = session.userId.ifBlank { "local" }
             val fav = activityDao.getFavorite(uid, manga.id)
             if (fav?.isFollowing == true) {
                 activityDao.upsertNotification(
@@ -1398,7 +1482,7 @@ class MangaRepository(
 
     suspend fun updatePending(item: PendingContentEntity) = adminDao.upsertPending(item)
 
-    suspend fun approvePending(item: PendingContentEntity): Result<MangaEntity> {
+    suspend fun approvePending(item: PendingContentEntity, arabicOnly: Boolean = false): Result<MangaEntity> {
         val existingByExt = item.sourceId?.let { srcId ->
             mangaDao.findBySourceExternal(srcId, item.externalId)
         }
@@ -1428,9 +1512,9 @@ class MangaRepository(
             lastChapterAt = System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis()
         )
-        upsertManga(manga)
+        val upsertResult = upsertManga(manga)
         if (isMangaDex) {
-            runCatching { syncChaptersForManga(manga) }
+            runCatching { syncChaptersForManga(manga, arabicOnly = arabicOnly) }
         } else if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) {
             val chapter = ChapterEntity(
                 id = "${mangaId}_ch1",
@@ -1454,6 +1538,9 @@ class MangaRepository(
                 rejectionReason = null
             )
         )
+        if (upsertResult.isFailure) {
+            return Result.failure(upsertResult.exceptionOrNull() ?: IllegalStateException("Supabase sync failed"))
+        }
         return Result.success(mangaDao.getMangaById(mangaId) ?: manga)
     }
 
@@ -1469,32 +1556,39 @@ class MangaRepository(
 
     suspend fun deletePending(id: String) = adminDao.deletePendingById(id)
 
-    private fun JSONObject.toMangaEntity(): MangaEntity = MangaEntity(
-        id = optString("id"),
-        title = optString("title"),
-        titleAlt = optString("title_alt"),
-        description = optString("description"),
-        coverUrl = optString("cover_url"),
-        bannerUrl = optString("banner_url"),
-        author = optString("author"),
-        artist = optString("artist"),
-        status = optString("status", "ongoing"),
-        contentType = optString("content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
-        originCountry = optString("origin_country"),
-        originalLanguage = optString("original_language"),
-        approvalStatus = optString("approval_status", "approved"),
-        isFeatured = optBoolean("is_featured", false),
-        ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
-        ratingCount = optInt("rating_count", 0),
-        viewsCount = optLong("views_count", 0),
-        chaptersCount = optInt("chapters_count", 0),
-        sourceId = optString("source_id").ifBlank { null },
-        externalId = optString("external_id").ifBlank { null },
-        licenseNote = optString("license_note"),
-        lastChapterAt = parseIsoMillis(optString("last_chapter_at")),
-        updatedAt = parseIsoMillis(optString("updated_at")),
-        createdAt = parseIsoMillis(optString("created_at"))
-    )
+    private fun JSONObject.toMangaEntity(): MangaEntity {
+        val origLang = optString("original_language")
+        val rawCountry = optString("origin_country")
+        val resolvedCountry = rawCountry.ifBlank {
+            com.example.data.importer.MangaDexClient.mapLanguageToCountry(origLang)
+        }
+        return MangaEntity(
+            id = optString("id"),
+            title = optString("title"),
+            titleAlt = optString("title_alt"),
+            description = optString("description"),
+            coverUrl = optString("cover_url"),
+            bannerUrl = optString("banner_url"),
+            author = optString("author"),
+            artist = optString("artist"),
+            status = optString("status", "ongoing"),
+            contentType = optString("content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
+            originCountry = resolvedCountry,
+            originalLanguage = origLang,
+            approvalStatus = optString("approval_status", "approved"),
+            isFeatured = optBoolean("is_featured", false),
+            ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
+            ratingCount = optInt("rating_count", 0),
+            viewsCount = optLong("views_count", 0),
+            chaptersCount = optInt("chapters_count", 0),
+            sourceId = optString("source_id").ifBlank { null },
+            externalId = optString("external_id").ifBlank { null },
+            licenseNote = optString("license_note"),
+            lastChapterAt = parseIsoMillis(optString("last_chapter_at")),
+            updatedAt = parseIsoMillis(optString("updated_at")),
+            createdAt = parseIsoMillis(optString("created_at"))
+        )
+    }
 
     private fun MangaEntity.toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -1511,7 +1605,31 @@ class MangaRepository(
         .put("original_language", originalLanguage)
         .put("approval_status", approvalStatus)
         .put("is_featured", isFeatured)
+        .put("chapters_count", chaptersCount)
         .put("license_note", licenseNote)
+
+    private fun MangaEntity.toLegacyJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("title", title)
+        .put("title_alt", titleAlt)
+        .put("description", description)
+        .put("cover_url", coverUrl)
+        .put("banner_url", bannerUrl)
+        .put("author", author)
+        .put("artist", artist)
+        .put("status", status)
+        .put("content_type", contentType)
+        .put("approval_status", approvalStatus)
+        .put("is_featured", isFeatured)
+        .put("chapters_count", chaptersCount)
+        .put("license_note", licenseNote)
+
+    private fun toRemoteUuid(localId: String, externalId: String?): String {
+        val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        if (uuidRegex.matches(localId)) return localId
+        if (!externalId.isNullOrBlank() && uuidRegex.matches(externalId)) return externalId
+        return UUID.nameUUIDFromBytes(localId.toByteArray(Charsets.UTF_8)).toString()
+    }
 
     private fun parseIsoMillis(value: String): Long {
         if (value.isBlank()) return System.currentTimeMillis()

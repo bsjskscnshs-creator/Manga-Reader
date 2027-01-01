@@ -58,6 +58,7 @@ import com.example.ui.theme.SapphireBlue
 @Composable
 fun LibraryScreen(
     mangaList: List<MangaEntity>,
+    mangaIdsWithArabicChapters: Set<String>,
     categories: List<CategoryEntity>,
     filter: LibraryFilter,
     isRefreshing: Boolean,
@@ -68,6 +69,7 @@ fun LibraryScreen(
     onStatusSelect: (String?) -> Unit,
     onContentTypeSelect: (String?) -> Unit,
     onOriginSelect: (String?) -> Unit,
+    onArabicOnlySelect: (Boolean) -> Unit,
     onSortSelect: (LibrarySort) -> Unit,
     onLoadMore: () -> Unit,
     onOpenManga: (String) -> Unit,
@@ -76,7 +78,7 @@ fun LibraryScreen(
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
 
-    val filtered = remember(mangaList, filter) {
+    val filtered = remember(mangaList, mangaIdsWithArabicChapters, filter) {
         val q = filter.query.trim().lowercase()
         val matched = mangaList.filter { m ->
             val queryOk = q.isEmpty() ||
@@ -91,7 +93,11 @@ fun LibraryScreen(
             val typeOk = filter.contentType.isNullOrBlank() || m.contentType == filter.contentType
             val originOk = filter.originCountry.isNullOrBlank() ||
                 m.originCountry.equals(filter.originCountry, ignoreCase = true)
-            queryOk && catOk && statusOk && typeOk && originOk
+            val langOk = !filter.arabicOnly ||
+                m.id in mangaIdsWithArabicChapters ||
+                com.example.data.importer.MangaDexClient.containsArabicScript(m.title) ||
+                com.example.data.importer.MangaDexClient.containsArabicScript(m.description)
+            queryOk && catOk && statusOk && typeOk && originOk && langOk
         }
         when (filter.sort) {
             LibrarySort.LATEST -> matched.sortedByDescending { it.updatedAt }
@@ -151,8 +157,25 @@ fun LibraryScreen(
                     .testTag("library_search_input")
             )
 
-            // Content type chips (All / Manga / Novels)
+            // Content type & language filter chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val langOptions = listOf(
+                    false to strings.filterAll,
+                    true to strings.filterArabicOnly
+                )
+                items(langOptions) { (arabicOnlyOption, label) ->
+                    FilterChip(
+                        selected = filter.arabicOnly == arabicOnlyOption,
+                        onClick = { onArabicOnlySelect(arabicOnlyOption) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = com.example.ui.theme.AuroraCyan,
+                            selectedLabelColor = ObsidianBlack,
+                            containerColor = ElevatedObsidian
+                        ),
+                        modifier = Modifier.testTag(if (arabicOnlyOption) "library_lang_ar" else "library_lang_all")
+                    )
+                }
                 val types = listOf(
                     null to strings.typeAll,
                     "manga" to strings.typeManga,

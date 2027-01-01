@@ -160,6 +160,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val showNavigationChrome = !isReaderRoute && !isDetailRoute
 
     val approvedManga by viewModel.approvedManga.collectAsStateWithLifecycle()
+    val mangaIdsWithArabicChapters by viewModel.mangaIdsWithArabicChapters.collectAsStateWithLifecycle()
     val allManga by viewModel.allManga.collectAsStateWithLifecycle()
     val latestChapters by viewModel.latestChapters.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
@@ -327,6 +328,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                         composable(Routes.LIBRARY) {
                             LibraryScreen(
                                 mangaList = approvedManga,
+                                mangaIdsWithArabicChapters = mangaIdsWithArabicChapters,
                                 categories = categories,
                                 filter = libraryFilter,
                                 isRefreshing = isRefreshing,
@@ -337,6 +339,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 onStatusSelect = viewModel::selectStatusFilter,
                                 onContentTypeSelect = viewModel::selectContentTypeFilter,
                                 onOriginSelect = viewModel::selectOriginCountryFilter,
+                                onArabicOnlySelect = viewModel::selectArabicOnlyFilter,
                                 onSortSelect = viewModel::selectSort,
                                 onLoadMore = viewModel::loadMoreLibrary,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },

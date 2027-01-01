@@ -34,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -256,45 +257,115 @@ fun AdminScreen(
                         }
                     }
                     items(allManga, key = { it.id }) { m ->
+                        val statusLabel = when (m.status.lowercase()) {
+                            "completed" -> strings.filterCompleted
+                            "hiatus" -> strings.filterHiatus
+                            "cancelled" -> strings.statusRejected
+                            else -> strings.filterOngoing
+                        }
+                        val statusColor = when (m.status.lowercase()) {
+                            "completed" -> StatusEmerald
+                            "hiatus" -> StatusAmber
+                            else -> SapphireBlue
+                        }
+                        val flag = when (m.originCountry.uppercase()) {
+                            "JP" -> " 🇯🇵"
+                            "KR" -> " 🇰🇷"
+                            "CN" -> " 🇨🇳"
+                            else -> ""
+                        }
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = ElevatedObsidian),
                             border = BorderStroke(1.dp, HairlineSlate)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                AsyncImage(
-                                    model = m.coverUrl.ifBlank { null },
-                                    contentDescription = m.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(width = 50.dp, height = 70.dp).clip(RoundedCornerShape(8.dp)).background(VoidCharcoal)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(m.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val flag = when (m.originCountry.uppercase()) {
-                                        "JP" -> " 🇯🇵"
-                                        "KR" -> " 🇰🇷"
-                                        "CN" -> " 🇨🇳"
-                                        else -> ""
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = m.coverUrl.ifBlank { null },
+                                        contentDescription = m.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 56.dp, height = 80.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(VoidCharcoal)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = m.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (m.titleAlt.isNotBlank()) {
+                                            Text(
+                                                text = m.titleAlt.substringBefore(" | "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            StatusBadge(label = statusLabel, color = statusColor)
+                                            Text(
+                                                text = "${m.chaptersCount} ${strings.chapters}$flag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AuroraCyan,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
-                                    Text("${m.chaptersCount} ${strings.chapters} · ${m.status}$flag", style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
                                 }
-                                if (m.sourceId == "src-mangadex-global" || m.licenseNote.contains("MangaDex", ignoreCase = true)) {
-                                    IconButton(onClick = { viewModel.syncChaptersForManga(m) }) {
-                                        Icon(Icons.Rounded.Sync, contentDescription = strings.syncChapters, tint = AuroraCyan)
+                                HorizontalDivider(color = HairlineSlate)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (m.sourceId == "src-mangadex-global" || m.licenseNote.contains("MangaDex", ignoreCase = true)) {
+                                        IconButton(
+                                            onClick = { viewModel.syncChaptersForManga(m) },
+                                            modifier = Modifier.testTag("admin_sync_manga_${m.id}")
+                                        ) {
+                                            Icon(Icons.Rounded.Sync, contentDescription = strings.syncChapters, tint = AuroraCyan)
+                                        }
                                     }
-                                }
-                                IconButton(onClick = { addingChapterForMangaId = m.id }) {
-                                    Icon(Icons.Rounded.PostAdd, contentDescription = strings.addChapter, tint = StatusEmerald)
-                                }
-                                IconButton(onClick = { editingManga = m }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = strings.editManga, tint = SapphireBlue)
-                                }
-                                IconButton(onClick = { viewModel.deleteManga(m.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = StatusCrimson)
+                                    IconButton(
+                                        onClick = { addingChapterForMangaId = m.id },
+                                        modifier = Modifier.testTag("admin_add_ch_${m.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.PostAdd, contentDescription = strings.addChapter, tint = StatusEmerald)
+                                    }
+                                    IconButton(
+                                        onClick = { editingManga = m },
+                                        modifier = Modifier.testTag("admin_edit_manga_${m.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = strings.editManga, tint = SapphireBlue)
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteManga(m.id) },
+                                        modifier = Modifier.testTag("admin_delete_manga_${m.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = StatusCrimson)
+                                    }
                                 }
                             }
                         }
@@ -688,8 +759,8 @@ fun AdminScreen(
         MangaDexBulkImportDialog(
             availableTags = mangaDexTags,
             onDismiss = { showBulkMangaDex = false },
-            onImport = { query, langs, tagIds, sts, sort, limit, offset, publishNow ->
-                viewModel.bulkImportFromMangaDex(query, langs, tagIds, sts, sort, limit, offset, publishNow)
+            onImport = { query, langs, tagIds, sts, sort, limit, offset, publishNow, arabicOnly ->
+                viewModel.bulkImportFromMangaDex(query, langs, tagIds, sts, sort, limit, offset, publishNow, arabicOnly)
                 showBulkMangaDex = false
                 selectedTab = if (publishNow) 1 else 2
             }

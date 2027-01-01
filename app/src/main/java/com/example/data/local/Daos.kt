@@ -72,6 +72,9 @@ interface ChapterDao {
     @Query("SELECT COUNT(*) FROM chapters")
     fun observeTotalCount(): Flow<Int>
 
+    @Query("SELECT DISTINCT mangaId FROM chapters WHERE language = :language AND approvalStatus = 'approved'")
+    fun observeMangaIdsWithLanguage(language: String): Flow<List<String>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ChapterEntity>)
 

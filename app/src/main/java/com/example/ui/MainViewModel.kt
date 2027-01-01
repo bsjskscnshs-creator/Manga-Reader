@@ -53,6 +53,7 @@ data class LibraryFilter(
     val status: String? = null,
     val contentType: String? = null, // null | manga | novel
     val originCountry: String? = null, // null | JP | KR | CN
+    val arabicOnly: Boolean = false,
     val sort: LibrarySort = LibrarySort.LATEST,
     val pageLimit: Int = 20
 )
@@ -74,6 +75,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     val approvedManga: StateFlow<List<MangaEntity>> = repository.approvedManga
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mangaIdsWithArabicChapters: StateFlow<Set<String>> = repository.observeMangaIdsWithLanguage("ar")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val arabicOnlyPreference: StateFlow<Boolean> = repository.preferences.arabicOnlyFilter
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val allManga: StateFlow<List<MangaEntity>> = repository.allManga
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -174,6 +181,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             // Wait for DataStore to emit the persisted session before rendering guest vs signed-in UI
             repository.preferences.session.first()
+            val savedArabicOnly = repository.preferences.arabicOnlyFilter.first()
+            _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = savedArabicOnly)
             _isSessionLoaded.value = true
             repository.ensureDefaultCategories()
             repository.checkSupabaseAndSync()
@@ -280,6 +289,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun selectOriginCountryFilter(origin: String?) {
         _libraryFilter.value = _libraryFilter.value.copy(originCountry = origin, pageLimit = 20)
+    }
+
+    fun selectArabicOnlyFilter(enabled: Boolean) {
+        _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = enabled, pageLimit = 20)
+        viewModelScope.launch { repository.preferences.setArabicOnlyFilter(enabled) }
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -639,8 +653,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             repository.upsertManga(item, coverUri)
+                .onSuccess { _uiMessage.value = "✓ ${item.title}" }
+                .onFailure { err ->
+                    _uiMessage.value = "⚠ ${item.title} — تعذرت المزامنة مع Supabase: ${err.message.orEmpty()}"
+                }
             _isBusy.value = false
-            _uiMessage.value = "✓ ${item.title}"
         }
     }
 
@@ -720,7 +737,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         sort: String,
         limit: Int,
         offset: Int,
-        publishImmediately: Boolean
+        publishImmediately: Boolean,
+        arabicOnly: Boolean = false
     ) {
         if (_isBusy.value) return
         viewModelScope.launch {
@@ -733,7 +751,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 sort = sort,
                 limit = limit,
                 offset = offset,
-                publishImmediately = publishImmediately
+                publishImmediately = publishImmediately,
+                arabicOnly = arabicOnly
             )
             _isBusy.value = false
             _uiMessage.value = when (job.status) {
@@ -748,14 +767,22 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun syncChaptersForManga(manga: MangaEntity, silentIfNone: Boolean = false) {
+    fun syncChaptersForManga(
+        manga: MangaEntity,
+        arabicOnly: Boolean = false,
+        silentIfNone: Boolean = false
+    ) {
         if (_isSyncingChapters.value) return
         viewModelScope.launch {
             _isSyncingChapters.value = true
-            repository.syncChaptersForManga(manga)
+            repository.syncChaptersForManga(manga, arabicOnly = arabicOnly)
                 .onSuccess { added ->
                     if (!silentIfNone || added > 0) {
-                        _uiMessage.value = if (added > 0) "✓ +$added" else "✓"
+                        _uiMessage.value = when {
+                            added > 0 -> "✓ +$added"
+                            arabicOnly -> "لا تتوفر فصول عربية لهذا العمل على MangaDex حالياً."
+                            else -> "لا توجد فصول جديدة متاحة حالياً."
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -809,8 +836,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             repository.approvePending(item)
+                .onSuccess { _uiMessage.value = "✓ ${item.title}" }
+                .onFailure { err ->
+                    _uiMessage.value = "⚠ ${item.title} — تعذرت المزامنة مع Supabase: ${err.message.orEmpty()}"
+                }
             _isBusy.value = false
-            _uiMessage.value = "✓ ${item.title}"
         }
     }
 

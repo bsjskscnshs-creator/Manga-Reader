@@ -110,7 +110,8 @@ class SourceImporterEngine(
         statuses: List<String> = emptyList(),
         sort: String = "followedCount",
         limit: Int = 20,
-        offset: Int = 0
+        offset: Int = 0,
+        arabicOnly: Boolean = false
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         val result = mangaDexClient.searchManga(
             query = query,
@@ -119,7 +120,8 @@ class SourceImporterEngine(
             statuses = statuses,
             sort = sort,
             limit = limit,
-            offset = offset
+            offset = offset,
+            availableTranslatedLanguages = if (arabicOnly) listOf("ar") else emptyList()
         )
         return@withContext result.fold(
             onSuccess = { search ->
