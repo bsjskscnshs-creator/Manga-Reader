@@ -52,7 +52,7 @@ data class UnifiedImportQuery(
     val sort: String = "followedCount",
     val limit: Int = 20,
     val offset: Int = 0,
-    val arabicOnly: Boolean = true
+    val arabicOnly: Boolean = false
 )
 
 data class UnifiedImportResult(
