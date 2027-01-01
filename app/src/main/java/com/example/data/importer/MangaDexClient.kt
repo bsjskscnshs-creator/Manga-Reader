@@ -762,4 +762,88 @@ class MangaDexClient(
             if (hash.isBlank()) {
                 return MangaDexAtHomeResult(baseUrl, "", emptyList(), emptyList())
             }
-            val dataArr = chapter.
+            val dataArr = chapter.optJSONArray("data") ?: JSONArray()
+            val dataSaverArr = chapter.optJSONArray("dataSaver") ?: JSONArray()
+            val dataUrls = buildList {
+                for (i in 0 until dataArr.length()) {
+                    val file = dataArr.optString(i).trim()
+                    if (file.isBlank()) continue
+                    val url = "$baseUrl/data/$hash/$file"
+                    if (UrlSecurityValidator.isSafeHttpsUrl(url)) add(url)
+                }
+            }
+            val dataSaverUrls = buildList {
+                for (i in 0 until dataSaverArr.length()) {
+                    val file = dataSaverArr.optString(i).trim()
+                    if (file.isBlank()) continue
+                    val url = "$baseUrl/data-saver/$hash/$file"
+                    if (UrlSecurityValidator.isSafeHttpsUrl(url)) add(url)
+                }
+            }
+            return MangaDexAtHomeResult(baseUrl, hash, dataUrls, dataSaverUrls)
+        }
+
+        private fun extractLocalizedFromAltTitles(altArray: JSONArray?, langs: List<String>): String {
+            if (altArray == null) return ""
+            val wanted = langs.map { it.lowercase() }
+            for (lang in wanted) {
+                for (i in 0 until altArray.length()) {
+                    val obj = altArray.optJSONObject(i) ?: continue
+                    val v = obj.optString(lang).trim()
+                    if (v.isNotBlank()) return v
+                }
+            }
+            return ""
+        }
+
+        private fun pickLocalizedText(obj: JSONObject?, langs: List<String>): String {
+            if (obj == null) return ""
+            for (lang in langs) {
+                val v = obj.optString(lang).trim()
+                if (v.isNotBlank()) return v
+            }
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val v = obj.optString(keys.next()).trim()
+                if (v.isNotBlank()) return v
+            }
+            return ""
+        }
+
+        private fun extractAltTitles(titleObj: JSONObject?, altArray: JSONArray?): List<String> {
+            val out = mutableListOf<String>()
+            titleObj?.keys()?.forEach { k ->
+                titleObj.optString(k).trim().takeIf { it.isNotBlank() }?.let(out::add)
+            }
+            if (altArray != null) {
+                for (i in 0 until altArray.length()) {
+                    val obj = altArray.optJSONObject(i) ?: continue
+                    obj.keys().forEach { k ->
+                        obj.optString(k).trim().takeIf { it.isNotBlank() }?.let(out::add)
+                    }
+                }
+            }
+            return out.distinct()
+        }
+
+        private fun parseIsoUtcMillis(value: String): Long {
+            if (value.isBlank()) return System.currentTimeMillis()
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            )
+            for (pattern in patterns) {
+                try {
+                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    val parsed = sdf.parse(value)
+                    if (parsed != null) return parsed.time
+                } catch (_: Throwable) {
+                }
+            }
+            return System.currentTimeMillis()
+        }
+    }
+}
