@@ -37,6 +37,7 @@ data class StoredSession(
     val userId: String = "",
     val email: String = "",
     val displayName: String = "",
+    val bio: String = "",
     val avatarUrl: String = "",
     val isAdminVerified: Boolean = false
 ) {
@@ -59,6 +60,7 @@ class PreferencesManager(private val context: Context) {
         val USER_ID = stringPreferencesKey("sb_user_id")
         val USER_EMAIL = stringPreferencesKey("sb_user_email")
         val DISPLAY_NAME = stringPreferencesKey("sb_display_name")
+        val USER_BIO = stringPreferencesKey("sb_user_bio")
         val AVATAR_URL = stringPreferencesKey("sb_avatar_url")
         val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
         val PKCE_VERIFIER = stringPreferencesKey("sb_pkce_verifier")
@@ -84,6 +86,7 @@ class PreferencesManager(private val context: Context) {
             userId = prefs[Keys.USER_ID].orEmpty(),
             email = prefs[Keys.USER_EMAIL].orEmpty(),
             displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
+            bio = prefs[Keys.USER_BIO].orEmpty(),
             avatarUrl = prefs[Keys.AVATAR_URL].orEmpty(),
             isAdminVerified = prefs[Keys.IS_ADMIN] ?: false
         )
@@ -118,6 +121,7 @@ class PreferencesManager(private val context: Context) {
             prefs[Keys.USER_ID] = session.userId
             prefs[Keys.USER_EMAIL] = session.email
             prefs[Keys.DISPLAY_NAME] = session.displayName
+            prefs[Keys.USER_BIO] = session.bio
             prefs[Keys.AVATAR_URL] = session.avatarUrl
             prefs[Keys.IS_ADMIN] = session.isAdminVerified
         }
@@ -134,6 +138,7 @@ class PreferencesManager(private val context: Context) {
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.USER_EMAIL)
             prefs.remove(Keys.DISPLAY_NAME)
+            prefs.remove(Keys.USER_BIO)
             prefs.remove(Keys.AVATAR_URL)
             prefs.remove(Keys.IS_ADMIN)
             prefs.remove(Keys.PKCE_VERIFIER)

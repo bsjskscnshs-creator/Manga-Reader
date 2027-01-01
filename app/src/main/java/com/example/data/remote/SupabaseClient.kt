@@ -120,6 +120,10 @@ object SupabaseErrorTranslator {
             combined.contains("row-level security") ->
                 "ليس لديك صلاحية تنفيذ هذا الإجراء (RLS)."
 
+            combined.contains("nosuchbucket") ||
+                combined.contains("bucket not found") ->
+                "حاوية الصور (Storage bucket: avatars) غير موجودة في Supabase. أنشئها عبر كود SQL المرفق."
+
             rawMessage.isNotBlank() ->
                 "خطأ من Supabase (HTTP $httpCode): $rawMessage"
 
@@ -783,19 +787,37 @@ class SupabaseClient(
         if (!hasValidKey()) {
             return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
         }
-        val allowedMimes = setOf("image/jpeg", "image/png", "image/webp")
-        val mimeType = context.contentResolver.getType(uri)?.lowercase().orEmpty()
-        if (mimeType !in allowedMimes) {
-            return@withContext Result.failure(IllegalArgumentException("يُسمح فقط بصور JPEG وPNG وWebP."))
-        }
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة الصورة المختارة."))
         if (bytes.size > 10 * 1024 * 1024) {
             return@withContext Result.failure(IllegalArgumentException("حجم الصورة يتجاوز الحد الأقصى (10MB)."))
         }
+        val rawMime = context.contentResolver.getType(uri)?.lowercase()?.trim().orEmpty()
+        val mimeType = when {
+            rawMime == "image/jpg" || rawMime == "image/jpeg" -> "image/jpeg"
+            rawMime == "image/png" -> "image/png"
+            rawMime == "image/webp" -> "image/webp"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+            bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+            bytes.size >= 12 &&
+                String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
+            else -> ""
+        }
+        if (mimeType.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("يُسمح فقط بصور JPEG وPNG وWebP."))
+        }
         try {
-            val safePath = objectPath.replace("..", "").trimStart('/')
-            val url = "${baseUrl()}/storage/v1/object/$bucket/$safePath"
+            val ext = when (mimeType) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                else -> "jpg"
+            }
+            val normalizedPath = objectPath.replace("..", "").trimStart('/').let { p ->
+                val base = p.substringBeforeLast('.', missingDelimiterValue = p)
+                "$base.$ext"
+            }
+            val url = "${baseUrl()}/storage/v1/object/$bucket/$normalizedPath"
             val req = Request.Builder()
                 .url(url)
                 .header("apikey", currentApiKey())
@@ -806,7 +828,7 @@ class SupabaseClient(
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
-                Result.success("${baseUrl()}/storage/v1/object/public/$bucket/$safePath")
+                Result.success("${baseUrl()}/storage/v1/object/public/$bucket/$normalizedPath")
             }
         } catch (t: Throwable) {
             Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))

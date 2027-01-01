@@ -99,8 +99,11 @@ fun ProfileScreen(
     isBusy: Boolean,
     authError: String?,
     authInfoMessage: String?,
+    profileSaveError: String?,
+    profileSavedToken: Int,
     onClearAuthError: () -> Unit,
     onClearAuthInfo: () -> Unit,
+    onClearProfileError: () -> Unit,
     onRetrySync: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onGoogleSignIn: (Activity) -> Unit,
@@ -122,13 +125,18 @@ fun ProfileScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var formError by remember { mutableStateOf<String?>(null) }
-    var displayName by remember(session.displayName) { mutableStateOf(session.displayName) }
-    var bio by remember { mutableStateOf("") }
-    var selectedAvatarUri by remember { mutableStateOf<Uri?>(null) }
+    var displayName by remember(session.userId, session.displayName) { mutableStateOf(session.displayName) }
+    var bio by remember(session.userId, session.bio) { mutableStateOf(session.bio) }
+    var selectedAvatarUri by remember(session.userId, profileSavedToken) { mutableStateOf<Uri?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) selectedAvatarUri = uri }
+    ) { uri ->
+        if (uri != null) {
+            onClearProfileError()
+            selectedAvatarUri = uri
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -215,23 +223,48 @@ fun ProfileScreen(
                         }
                         OutlinedTextField(
                             value = displayName,
-                            onValueChange = { displayName = it },
+                            onValueChange = { displayName = it; onClearProfileError() },
                             label = { Text(strings.displayName) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("profile_display_name_input")
                         )
                         OutlinedTextField(
                             value = bio,
-                            onValueChange = { bio = it },
+                            onValueChange = { bio = it; onClearProfileError() },
                             label = { Text(strings.bio) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("profile_bio_input")
                         )
+                        if (!profileSaveError.isNullOrBlank()) {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = StatusCrimson.copy(alpha = 0.12f)),
+                                border = BorderStroke(1.dp, StatusCrimson.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_save_error_banner")
+                            ) {
+                                Text(
+                                    text = profileSaveError,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StatusCrimson,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
                         Button(
                             onClick = { onUpdateProfile(displayName, bio, selectedAvatarUri, session.avatarUrl) },
                             enabled = !isBusy,
                             colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                            modifier = Modifier.fillMaxWidth().testTag("save_profile_button")
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button")
                         ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Text(strings.saveProfile)
                         }
                         OutlinedButton(

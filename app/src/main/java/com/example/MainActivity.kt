@@ -184,6 +184,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val authSettingsStatus by viewModel.authSettingsStatus.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val authInfoMessage by viewModel.authInfoMessage.collectAsStateWithLifecycle()
+    val profileSaveError by viewModel.profileSaveError.collectAsStateWithLifecycle()
+    val profileSavedToken by viewModel.profileSavedToken.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
 
     val isDeveloperAuthorized = session.isDeveloperAuthorized
@@ -390,8 +392,11 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 isBusy = isBusy,
                                 authError = authError,
                                 authInfoMessage = authInfoMessage,
+                                profileSaveError = profileSaveError,
+                                profileSavedToken = profileSavedToken,
                                 onClearAuthError = viewModel::clearAuthError,
                                 onClearAuthInfo = viewModel::clearAuthInfoMessage,
+                                onClearProfileError = viewModel::clearProfileSaveError,
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
                                 onGoogleSignIn = viewModel::signInWithGoogle,

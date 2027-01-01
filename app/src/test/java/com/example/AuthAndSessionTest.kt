@@ -218,6 +218,7 @@ class AuthAndSessionTest {
             userId = "uid_999",
             email = "test@example.com",
             displayName = "Test User",
+            bio = "قارئ مانغا محترف",
             avatarUrl = "https://cdn.example.com/me.png",
             isAdminVerified = false
         )
@@ -228,12 +229,14 @@ class AuthAndSessionTest {
         assertEquals("tok_abc", restored.accessToken)
         assertEquals("ref_def", restored.refreshToken)
         assertEquals("uid_999", restored.userId)
+        assertEquals("قارئ مانغا محترف", restored.bio)
         assertEquals("https://cdn.example.com/me.png", restored.avatarUrl)
 
         prefs.clearSession()
         val afterSignOut = prefs.getSessionSnapshot()
         assertFalse(afterSignOut.isSignedIn)
         assertEquals("", afterSignOut.accessToken)
+        assertEquals("", afterSignOut.bio)
         assertEquals("", afterSignOut.avatarUrl)
     }
 
@@ -517,5 +520,16 @@ class AuthAndSessionTest {
         assertEquals("u_restore", result.getOrThrow().userId)
         assertEquals("Restored Reader", result.getOrThrow().displayName)
         assertEquals("Bearer valid_jwt", requests.single().header("Authorization"))
+    }
+
+    @Test
+    fun `missing avatars storage bucket translates clearly to Arabic`() {
+        val msg = SupabaseErrorTranslator.translateHttpError(
+            httpCode = 400,
+            rawMessage = "Bucket not found",
+            errorCode = "NoSuchBucket"
+        )
+        assertTrue(msg.contains("avatars"))
+        assertTrue(msg.contains("غير موجودة"))
     }
 }

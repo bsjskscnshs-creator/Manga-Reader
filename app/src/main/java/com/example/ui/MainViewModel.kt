@@ -129,6 +129,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     private val _authInfoMessage = MutableStateFlow<String?>(null)
     val authInfoMessage: StateFlow<String?> = _authInfoMessage.asStateFlow()
 
+    private val _profileSaveError = MutableStateFlow<String?>(null)
+    val profileSaveError: StateFlow<String?> = _profileSaveError.asStateFlow()
+
+    private val _profileSavedToken = MutableStateFlow(0)
+    val profileSavedToken: StateFlow<Int> = _profileSavedToken.asStateFlow()
+
     private val _isSessionLoaded = MutableStateFlow(false)
     val isSessionLoaded: StateFlow<Boolean> = _isSessionLoaded.asStateFlow()
 
@@ -190,6 +196,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun clearAuthInfoMessage() {
         _authInfoMessage.value = null
+    }
+
+    fun clearProfileSaveError() {
+        _profileSaveError.value = null
     }
 
     fun showMessage(msg: String) {
@@ -591,16 +601,36 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun updateProfileWithAvatar(displayName: String, bio: String, avatarUri: Uri?, existingUrl: String) {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
+            _profileSaveError.value = null
+
             val finalUrl = if (avatarUri != null) {
-                repository.uploadAvatar(avatarUri).getOrDefault(existingUrl)
+                val uploadResult = repository.uploadAvatar(avatarUri)
+                if (uploadResult.isFailure) {
+                    val errMsg = "فشل رفع الصورة الرمزية: ${uploadResult.exceptionOrNull()?.message ?: "خطأ غير معروف"}"
+                    _profileSaveError.value = errMsg
+                    _uiMessage.value = errMsg
+                    _isBusy.value = false
+                    return@launch
+                }
+                uploadResult.getOrThrow()
             } else {
                 existingUrl
             }
+
             repository.updateProfile(displayName, bio, finalUrl)
+                .onSuccess {
+                    _profileSavedToken.value = _profileSavedToken.value + 1
+                    _uiMessage.value = "✓ تم حفظ الملف الشخصي بنجاح."
+                }
+                .onFailure { err ->
+                    val errMsg = "فشل حفظ الملف الشخصي: ${err.message ?: "تحقق من سياسات RLS والاتصال."}"
+                    _profileSaveError.value = errMsg
+                    _uiMessage.value = errMsg
+                }
             _isBusy.value = false
-            _uiMessage.value = "✓"
         }
     }
 

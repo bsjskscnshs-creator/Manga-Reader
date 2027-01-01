@@ -274,6 +274,7 @@ class MangaRepository(
     }
 
     private suspend fun syncUserDataFromSupabase(session: StoredSession) {
+        fetchAndApplyOwnProfile(session)
         supabase.getTable(
             "favorites",
             mapOf("select" to "*", "user_id" to "eq.${session.userId}"),
@@ -423,24 +424,68 @@ class MangaRepository(
     // ------------------------------------------------------------------------
     // AUTH
     // ------------------------------------------------------------------------
+    /**
+     * Loads the signed-in user's authoritative row from public.profiles so custom display_name,
+     * bio, and avatar_url are NEVER overwritten by stale Google auth.users.user_metadata.
+     */
+    private suspend fun fetchAndApplyOwnProfile(session: StoredSession): StoredSession {
+        if (!session.isSignedIn) return session
+        var merged = session
+        supabase.getTable(
+            table = "profiles",
+            queryParams = mapOf(
+                "select" to "id,display_name,bio,avatar_url",
+                "id" to "eq.${session.userId}",
+                "limit" to "1"
+            ),
+            bearerToken = session.accessToken
+        ).onSuccess { arr ->
+            if (arr.length() > 0) {
+                val o = arr.optJSONObject(0) ?: return@onSuccess
+                val dbName = o.optString("display_name").takeIf { !o.isNull("display_name") }.orEmpty()
+                val dbBio = o.optString("bio").takeIf { !o.isNull("bio") }.orEmpty()
+                val dbAvatar = o.optString("avatar_url").takeIf { !o.isNull("avatar_url") }.orEmpty()
+                merged = session.copy(
+                    displayName = dbName.ifBlank { session.displayName },
+                    bio = dbBio,
+                    avatarUrl = dbAvatar.ifBlank { session.avatarUrl }
+                )
+                preferences.saveSession(merged)
+                adminDao.upsertProfile(
+                    ProfileEntity(
+                        id = merged.userId,
+                        displayName = merged.displayName,
+                        bio = merged.bio,
+                        avatarUrl = merged.avatarUrl
+                    )
+                )
+            }
+        }
+        return merged
+    }
+
     private suspend fun finalizeAuthSession(auth: AuthResultData): StoredSession {
-        // Save session immediately so DB hiccups in public.profiles never cancel a successful login
+        val existing = preferences.getSessionSnapshot().takeIf { it.userId == auth.userId }
+        // Save session immediately so DB hiccups in public.profiles never cancel a successful login,
+        // while preserving any locally saved custom profile values until public.profiles responds.
         val isAdmin = supabase.verifyServerAdminRole(auth.accessToken, auth.userId)
-        val session = StoredSession(
+        val initialSession = StoredSession(
             accessToken = auth.accessToken,
             refreshToken = auth.refreshToken,
             userId = auth.userId,
             email = auth.email,
-            displayName = auth.displayName,
-            avatarUrl = auth.avatarUrl,
+            displayName = existing?.displayName?.ifBlank { auth.displayName } ?: auth.displayName,
+            bio = existing?.bio.orEmpty(),
+            avatarUrl = existing?.avatarUrl?.ifBlank { auth.avatarUrl } ?: auth.avatarUrl,
             isAdminVerified = isAdmin
         )
-        preferences.saveSession(session)
+        preferences.saveSession(initialSession)
         adminDao.upsertProfile(
             ProfileEntity(
-                id = auth.userId,
-                displayName = auth.displayName,
-                avatarUrl = auth.avatarUrl
+                id = initialSession.userId,
+                displayName = initialSession.displayName,
+                bio = initialSession.bio,
+                avatarUrl = initialSession.avatarUrl
             )
         )
         // Ensure public.profiles row exists without duplicates (non-fatal if DB rejects)
@@ -453,6 +498,7 @@ class MangaRepository(
                 avatarUrl = auth.avatarUrl
             )
         }
+        val session = runCatching { fetchAndApplyOwnProfile(initialSession) }.getOrDefault(initialSession)
         runCatching { syncUserDataFromSupabase(session) }
         if (isAdmin) {
             runCatching { syncAdminDataFromSupabase(session.accessToken) }
@@ -548,46 +594,90 @@ class MangaRepository(
 
     suspend fun uploadAvatar(uri: Uri): Result<String> {
         val session = preferences.getSessionSnapshot()
-        if (!session.isSignedIn || !SupabaseConfig.isConfigured) {
-            return Result.success(uri.toString())
+        if (!session.isSignedIn) {
+            return Result.failure(IllegalStateException("يجب تسجيل الدخول أولاً لرفع الصورة الرمزية."))
+        }
+        if (!SupabaseConfig.isConfigured) {
+            return Result.failure(IllegalStateException("مفتاح SUPABASE_ANON_KEY غير مضاف بعد."))
         }
         val path = "${session.userId}/avatar_${System.currentTimeMillis()}.jpg"
         return supabase.uploadImage(context, "avatars", path, uri, session.accessToken)
-            .onSuccess { url ->
-                supabase.upsertRow(
-                    "profiles",
-                    JSONObject().put("id", session.userId).put("avatar_url", url),
-                    session.accessToken,
-                    onConflict = "id"
-                )
-            }
     }
 
-    suspend fun updateProfile(displayName: String, bio: String, avatarUrl: String): Result<Unit> {
+    suspend fun updateProfile(displayName: String, bio: String, avatarUrl: String): Result<StoredSession> {
         val session = preferences.getSessionSnapshot()
-        val uid = session.userId.ifBlank { "local" }
-        adminDao.upsertProfile(
-            ProfileEntity(id = uid, displayName = displayName.trim(), bio = bio.trim(), avatarUrl = avatarUrl)
+        if (!session.isSignedIn) {
+            return Result.failure(IllegalStateException("يجب تسجيل الدخول أولاً لحفظ الملف الشخصي."))
+        }
+        if (!SupabaseConfig.isConfigured) {
+            return Result.failure(IllegalStateException("مفتاح SUPABASE_ANON_KEY غير مضاف بعد."))
+        }
+
+        val cleanName = displayName.trim()
+        val cleanBio = bio.trim()
+        val cleanAvatar = avatarUrl.trim()
+
+        val payload = JSONObject()
+            .put("id", session.userId)
+            .put("display_name", cleanName)
+            .put("bio", cleanBio)
+            .put("avatar_url", if (cleanAvatar.isBlank()) JSONObject.NULL else cleanAvatar)
+        if (session.email.isNotBlank()) {
+            payload.put("email", session.email.trim())
+        }
+
+        var remoteResult = supabase.upsertRow(
+            table = "profiles",
+            payload = payload,
+            bearerToken = session.accessToken,
+            onConflict = "id"
         )
-        if (session.isSignedIn) {
-            preferences.saveSession(
-                session.copy(
-                    displayName = displayName.trim(),
-                    avatarUrl = avatarUrl.ifBlank { session.avatarUrl }
-                )
-            )
-            supabase.upsertRow(
-                "profiles",
-                JSONObject()
-                    .put("id", session.userId)
-                    .put("display_name", displayName.trim())
-                    .put("bio", bio.trim())
-                    .put("avatar_url", avatarUrl),
-                session.accessToken,
+        // Graceful fallback only if remote schema lacks email column
+        val firstErr = remoteResult.exceptionOrNull()
+        if (firstErr is SupabaseHttpException &&
+            firstErr.httpCode == 400 &&
+            firstErr.rawMessage.lowercase().contains("email")
+        ) {
+            payload.remove("email")
+            remoteResult = supabase.upsertRow(
+                table = "profiles",
+                payload = payload,
+                bearerToken = session.accessToken,
                 onConflict = "id"
             )
         }
-        return Result.success(Unit)
+
+        if (remoteResult.isFailure) {
+            return Result.failure(remoteResult.exceptionOrNull() ?: Exception("تعذر حفظ الملف الشخصي في Supabase."))
+        }
+
+        val rows = remoteResult.getOrThrow()
+        if (rows.length() == 0) {
+            return Result.failure(
+                IllegalStateException("لم يتم حفظ التعديل في public.profiles. تحقق من سياسات RLS على INSERT وUPDATE.")
+            )
+        }
+
+        val savedRow = rows.optJSONObject(0)
+        val savedName = savedRow?.optString("display_name")?.takeIf { !savedRow.isNull("display_name") } ?: cleanName
+        val savedBio = savedRow?.optString("bio")?.takeIf { !savedRow.isNull("bio") } ?: cleanBio
+        val savedAvatar = savedRow?.optString("avatar_url")?.takeIf { !savedRow.isNull("avatar_url") } ?: cleanAvatar
+
+        val updatedSession = session.copy(
+            displayName = savedName,
+            bio = savedBio,
+            avatarUrl = savedAvatar
+        )
+        preferences.saveSession(updatedSession)
+        adminDao.upsertProfile(
+            ProfileEntity(
+                id = session.userId,
+                displayName = savedName,
+                bio = savedBio,
+                avatarUrl = savedAvatar
+            )
+        )
+        return Result.success(updatedSession)
     }
 
     // ------------------------------------------------------------------------
