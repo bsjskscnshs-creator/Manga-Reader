@@ -152,7 +152,9 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(strings.navProfile, style = MaterialTheme.typography.headlineLarge)
-                ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                if (session.isDeveloperAuthorized) {
+                    ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                }
             }
         }
 
@@ -513,14 +515,16 @@ fun ProfileScreen(
             }
         }
 
-        // Supabase Auth Settings Status Card
-        item {
-            SupabaseAuthDiagnosticsCard(
-                status = authSettingsStatus,
-                isBusy = isBusy,
-                currentLang = currentLang,
-                onRecheck = onRetrySync
-            )
+        // Supabase Auth Settings Status Card (Developer only)
+        if (session.isDeveloperAuthorized) {
+            item {
+                SupabaseAuthDiagnosticsCard(
+                    status = authSettingsStatus,
+                    isBusy = isBusy,
+                    currentLang = currentLang,
+                    onRecheck = onRetrySync
+                )
+            }
         }
 
         // Language Switcher (Arabic RTL, English LTR, French LTR)
