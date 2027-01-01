@@ -81,7 +81,6 @@ import com.example.R
 import com.example.core.ChapterOrdering
 import com.example.core.LocalAppStrings
 import com.example.core.SafeJson
-import com.example.core.StoredSession
 import com.example.data.local.MangaEntity
 import com.example.ui.MainViewModel
 import com.example.ui.components.MangaCoverCard
@@ -96,9 +95,6 @@ import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun MangaDetailScreen(
@@ -116,16 +112,16 @@ fun MangaDetailScreen(
     val history by viewModel.observeHistoryForManga(mangaId).collectAsStateWithLifecycle(initialValue = null)
     val userRating by viewModel.observeUserRating(mangaId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeComments(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val session by viewModel.session.collectAsStateWithLifecycle(initialValue = StoredSession())
-    val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle(initialValue = false)
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap<String, Int>())
-    val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle(initialValue = emptySet())
-    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle(initialValue = emptySet())
-    val chapterDownloadProgress by viewModel.chapterDownloadProgress.collectAsStateWithLifecycle(initialValue = emptyMap<String, Float>())
-    val isBatchDownloading by viewModel.isBatchDownloading.collectAsStateWithLifecycle(initialValue = false)
-    val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle(initialValue = true)
-    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle(initialValue = emptyMap<String, Boolean>())
-    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle(initialValue = false)
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle()
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
+    val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle()
+    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle()
+    val chapterDownloadProgress by viewModel.chapterDownloadProgress.collectAsStateWithLifecycle()
+    val isBatchDownloading by viewModel.isBatchDownloading.collectAsStateWithLifecycle()
+    val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle()
+    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle()
+    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle()
 
     var selectedTab by remember(mangaId) { mutableIntStateOf(1) } // 0 = Details, 1 = Chapters
     var chapterSearchQuery by remember(mangaId) { mutableStateOf("") }
@@ -180,7 +176,7 @@ fun MangaDetailScreen(
     val currentManga = manga ?: return
     val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" ||
         currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
-    val chapterDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
     val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
 
     val similar = remember(allManga, currentManga) {
@@ -856,8 +852,9 @@ fun MangaDetailScreen(
                         val isRead = ch.id in readChapterIds
                         val isDownloaded = ch.id in downloadedChapterIds
                         val dlProgress = chapterDownloadProgress[ch.id]
-                        val pubDate = if (ch.publishedAt > 0L) chapterDateFmt.format(Date(ch.publishedAt)) else ""
-
+                        val pubDate = remember(ch.publishedAt) {
+                            if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
+                        }
                         DetailChapterRow(
                             chapter = ch,
                             coverUrl = currentManga.coverUrl,
@@ -868,6 +865,7 @@ fun MangaDetailScreen(
                             isFollowingAlerts = fav?.isFollowing == true,
                             isDownloaded = isDownloaded,
                             downloadProgress = dlProgress,
+                            isMultiSelectMode = isMultiSelectMode,
                             isSelected = ch.id in selectedForDownload,
                             onClick = {
                                 if (isMultiSelectMode) {

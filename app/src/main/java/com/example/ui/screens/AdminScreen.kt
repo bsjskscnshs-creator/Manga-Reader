@@ -39,11 +39,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,13 +66,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.LocalAppStrings
 import com.example.core.StoredSession
 import com.example.core.SupabaseConfig
-import com.example.data.importer.SourceRegistry
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ImportJobEntity
 import com.example.data.local.MangaEntity
@@ -150,10 +149,10 @@ fun AdminScreen(
     var rejectingPending by remember { mutableStateOf<PendingContentEntity?>(null) }
     var showAddCategory by remember { mutableStateOf(false) }
     var showBulkMangaDex by remember { mutableStateOf(false) }
-    val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val isBulkSyncing by viewModel.isBulkSyncingChapters.collectAsStateWithLifecycle(initialValue = false)
-    val bulkSyncProgress by viewModel.bulkSyncProgress.collectAsStateWithLifecycle(initialValue = null)
+    val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle()
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
+    val isBulkSyncing by viewModel.isBulkSyncingChapters.collectAsStateWithLifecycle()
+    val bulkSyncProgress by viewModel.bulkSyncProgress.collectAsStateWithLifecycle()
     var bulkSyncArabicOnly by remember { mutableStateOf(false) }
     var selectedMangaIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDeleteManga by remember { mutableStateOf<MangaEntity?>(null) }
@@ -660,12 +659,6 @@ fun AdminScreen(
                 3 -> {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Sources registry: ${SourceRegistry.enabledByDefault().size} enabled / ${SourceRegistry.all.size} total",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("admin_source_registry_summary")
-                            )
                             Button(
                                 onClick = {
                                     viewModel.loadMangaDexTags()

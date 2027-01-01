@@ -59,16 +59,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.core.AppLanguage
 import com.example.core.CrashReporter
 import com.example.core.GoogleSignInHelper
 import com.example.core.LocalAppStrings
-import com.example.core.ReaderSettings
-import com.example.core.StoredSession
 import com.example.core.SupabaseConfig
-import com.example.data.remote.AuthSettingsStatus
-import com.example.data.repository.SyncState
-import com.example.ui.LibraryFilter
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.ErrorFallbackScreen
@@ -120,7 +114,7 @@ class MainActivity : ComponentActivity() {
             val viewModel: MainViewModel = viewModel(
                 factory = MainViewModel.Factory(app.container.repository)
             )
-            val language by viewModel.language.collectAsStateWithLifecycle(initialValue = AppLanguage.AR)
+            val language by viewModel.language.collectAsStateWithLifecycle()
             val oauthUri by pendingOAuthUri
 
             LaunchedEffect(oauthUri) {
@@ -132,7 +126,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val crashReport by CrashReporter.activeReport.collectAsStateWithLifecycle(initialValue = null)
+            val crashReport by CrashReporter.activeReport.collectAsStateWithLifecycle()
 
             MyMangaTheme(language = language) {
                 val activeCrash = crashReport
@@ -182,11 +176,11 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val isDetailRoute = currentRoute.startsWith("detail/")
     val showNavigationChrome = !isReaderRoute && !isDetailRoute
 
-    val approvedManga by viewModel.approvedManga.collectAsStateWithLifecycle(initialValue = emptyList())
-    val mangaIdsWithArabicChapters by viewModel.mangaIdsWithArabicChapters.collectAsStateWithLifecycle(initialValue = emptySet())
-    val allManga by viewModel.allManga.collectAsStateWithLifecycle(initialValue = emptyList())
-    val latestChapters by viewModel.latestChapters.collectAsStateWithLifecycle(initialValue = emptyList())
-    val arabicOnlyPreference by viewModel.arabicOnlyPreference.collectAsStateWithLifecycle(initialValue = true)
+    val approvedManga by viewModel.approvedManga.collectAsStateWithLifecycle()
+    val mangaIdsWithArabicChapters by viewModel.mangaIdsWithArabicChapters.collectAsStateWithLifecycle()
+    val allManga by viewModel.allManga.collectAsStateWithLifecycle()
+    val latestChapters by viewModel.latestChapters.collectAsStateWithLifecycle()
+    val arabicOnlyPreference by viewModel.arabicOnlyPreference.collectAsStateWithLifecycle()
     val visibleLatestChapters = remember(latestChapters, arabicOnlyPreference) {
         if (arabicOnlyPreference) {
             latestChapters.filter { it.language.trim().equals("ar", ignoreCase = true) }
@@ -194,37 +188,34 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
             latestChapters
         }
     }
-    val categories by viewModel.categories.collectAsStateWithLifecycle(initialValue = emptyList())
-    val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle(initialValue = LibraryFilter())
-    val catalogHasMore by viewModel.catalogHasMore.collectAsStateWithLifecycle(initialValue = false)
-    val isLoadingCatalogPage by viewModel.isLoadingCatalogPage.collectAsStateWithLifecycle(initialValue = false)
-    val favorites by viewModel.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val history by viewModel.readingHistory.collectAsStateWithLifecycle(initialValue = null)
-    val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
-    val session by viewModel.session.collectAsStateWithLifecycle(initialValue = StoredSession())
-        val syncState by viewModel.syncState.collectAsStateWithLifecycle(
-        initialValue = SyncState.Idle
-    )
-
-    val readerSettings by viewModel.readerSettings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
-    val sources by viewModel.sources.collectAsStateWithLifecycle(initialValue = emptyList())
-    val pendingItems by viewModel.pendingItems.collectAsStateWithLifecycle(initialValue = emptyList())
-    val importJobs by viewModel.importJobs.collectAsStateWithLifecycle(initialValue = emptyList())
-    val reports by viewModel.reports.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap<String, Int>())
-    val profilesCount by viewModel.profilesCount.collectAsStateWithLifecycle(initialValue = 0)
-    val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle(initialValue = 0)
-    val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle(initialValue = 0)
-    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle(initialValue = false)
-    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle(initialValue = false)
-    val isSessionLoaded by viewModel.isSessionLoaded.collectAsStateWithLifecycle(initialValue = false)
-    val authSettingsStatus by viewModel.authSettingsStatus.collectAsStateWithLifecycle(initialValue = AuthSettingsStatus())
-    val authError by viewModel.authError.collectAsStateWithLifecycle(initialValue = null)
-    val authInfoMessage by viewModel.authInfoMessage.collectAsStateWithLifecycle(initialValue = null)
-    val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsStateWithLifecycle(initialValue = null)
-    val profileSaveError by viewModel.profileSaveError.collectAsStateWithLifecycle(initialValue = null)
-    val profileSavedToken by viewModel.profileSavedToken.collectAsStateWithLifecycle(initialValue = 0)
-    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle(initialValue = null)
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
+    val catalogHasMore by viewModel.catalogHasMore.collectAsStateWithLifecycle()
+    val isLoadingCatalogPage by viewModel.isLoadingCatalogPage.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val history by viewModel.readingHistory.collectAsStateWithLifecycle()
+    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val readerSettings by viewModel.readerSettings.collectAsStateWithLifecycle()
+    val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val pendingItems by viewModel.pendingItems.collectAsStateWithLifecycle()
+    val importJobs by viewModel.importJobs.collectAsStateWithLifecycle()
+    val reports by viewModel.reports.collectAsStateWithLifecycle()
+    val totalChapters by viewModel.totalChaptersCount.collectAsStateWithLifecycle()
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
+    val profilesCount by viewModel.profilesCount.collectAsStateWithLifecycle()
+    val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle()
+    val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val isSessionLoaded by viewModel.isSessionLoaded.collectAsStateWithLifecycle()
+    val authSettingsStatus by viewModel.authSettingsStatus.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val authInfoMessage by viewModel.authInfoMessage.collectAsStateWithLifecycle()
+    val profileSaveError by viewModel.profileSaveError.collectAsStateWithLifecycle()
+    val profileSavedToken by viewModel.profileSavedToken.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
 
     val isDeveloperAuthorized = session.isDeveloperAuthorized
 
@@ -341,7 +332,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 mangaList = approvedManga,
                                 latestChapters = visibleLatestChapters,
                                 categories = categories,
-                                history = history.orEmpty(),
+                                history = history,
                                 syncState = syncState,
                                 isBusy = isBusy,
                                 isRefreshing = isRefreshing,
@@ -392,7 +383,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                             MyListScreen(
                                 mangaList = approvedManga,
                                 favorites = favorites,
-                                history = history.orEmpty(),
+                                history = history,
                                 notifications = notifications,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
                                 onOpenReader = { mId, cId, p -> navController.navigate(Routes.reader(mId, cId, p)) },
@@ -418,7 +409,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 pendingItems = pendingItems,
                                 importJobs = importJobs,
                                 reports = reports,
-                                totalChapters = chapterCounts.values.sum(),
+                                totalChapters = totalChapters,
                                 profilesCount = profilesCount,
                                 pendingCount = pendingCount,
                                 openReportsCount = openReportsCount,
@@ -437,20 +428,16 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 isBusy = isBusy,
                                 authError = authError,
                                 authInfoMessage = authInfoMessage,
-                                pendingVerificationEmail = pendingVerificationEmail,
                                 profileSaveError = profileSaveError,
                                 profileSavedToken = profileSavedToken,
                                 onClearAuthError = viewModel::clearAuthError,
                                 onClearAuthInfo = viewModel::clearAuthInfoMessage,
-                                onClearPendingVerification = viewModel::clearPendingVerification,
                                 onClearProfileError = viewModel::clearProfileSaveError,
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
                                 onGoogleSignIn = viewModel::signInWithGoogle,
                                 onGoogleBrowserSignIn = viewModel::signInWithGoogleBrowser,
                                 onSignUp = viewModel::signUp,
-                                onVerifySignupOtp = viewModel::verifySignupOtp,
-                                onResendSignupOtp = viewModel::resendSignupOtp,
                                 onResetPassword = viewModel::resetPassword,
                                 onSignOut = viewModel::signOut,
                                 onUpdateProfile = viewModel::updateProfileWithAvatar,

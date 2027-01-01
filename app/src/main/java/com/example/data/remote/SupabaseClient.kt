@@ -71,16 +71,6 @@ object SupabaseErrorTranslator {
                 combined.contains("email_not_confirmed") ->
                 "البريد الإلكتروني غير مؤكد بعد. يرجى فتح رسالة التفعيل في بريدك الإلكتروني ثم إعادة تسجيل الدخول."
 
-            combined.contains("otp_expired") ||
-                combined.contains("token has expired") ||
-                combined.contains("otp expired") ->
-                "انتهت صلاحية رمز التحقق. اضغط على إعادة إرسال الرمز."
-
-            combined.contains("invalid otp") ||
-                combined.contains("invalid token") ||
-                combined.contains("token is invalid") ->
-                "رمز التحقق غير صحيح. تأكد من الرمز المرسل إلى بريدك الإلكتروني."
-
             combined.contains("42501") ||
                 combined.contains("permission denied for table") ||
                 combined.contains("permission denied for schema") ->
@@ -117,7 +107,8 @@ object SupabaseErrorTranslator {
                 httpCode == 429 ->
                 "تم إرسال محاولات كثيرة متتالية. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى."
 
-            combined.contains("jwt expired") ||
+            combined.contains("token has expired") ||
+                combined.contains("jwt expired") ||
                 combined.contains("session not found") ||
                 combined.contains("invalid refresh token") ->
                 "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."
@@ -191,6 +182,7 @@ class SupabaseClient(
         if (!bearerToken.isNullOrBlank()) {
             requestBuilder.header("Authorization", "Bearer $bearerToken")
         } else if (key.startsWith("eyJ")) {
+            // Only send anon key as Bearer token when it is a legacy JWT; sb_publishable_ keys use apikey only.
             requestBuilder.header("Authorization", "Bearer $key")
         }
         return requestBuilder
@@ -261,6 +253,7 @@ class SupabaseClient(
             )
         }
         try {
+            // Step 1: verify actual Supabase reachability + API key validity via Auth settings
             val authReq = baseHeaders(Request.Builder().url("${baseUrl()}/auth/v1/settings").get()).build()
             val authCheckError: PingResult? = httpClient.newCall(authReq).execute().use { authResp ->
                 val latency = System.currentTimeMillis() - start
@@ -281,6 +274,7 @@ class SupabaseClient(
             }
             if (authCheckError != null) return@withContext authCheckError
 
+            // Step 2: verify Data API & RLS table privileges on public.categories
             val restUrl = "${baseUrl()}/rest/v1/categories?select=id&limit=1"
             val restReq = baseHeaders(Request.Builder().url(restUrl).get()).build()
             httpClient.newCall(restReq).execute().use { resp ->
@@ -320,6 +314,10 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Queries Supabase Auth public settings (GET /auth/v1/settings) to verify API key validity
+     * and whether Email and Google OAuth providers are enabled on the server.
+     */
     suspend fun checkAuthSettings(): AuthSettingsStatus = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         if (isServiceRoleProvided()) {
@@ -386,6 +384,9 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Direct Supabase Auth email/password sign-in (POST /auth/v1/token?grant_type=password).
+     */
     suspend fun signIn(email: String, password: String): Result<AuthResultData> = withContext(Dispatchers.IO) {
         try {
             val payload = JSONObject()
@@ -452,6 +453,9 @@ class SupabaseClient(
             }
         }
 
+    /**
+     * Exchanges a Supabase OAuth PKCE authorization code for access_token & refresh_token.
+     */
     suspend fun exchangePkceCode(authCode: String, codeVerifier: String): Result<AuthResultData> =
         withContext(Dispatchers.IO) {
             try {
@@ -535,6 +539,11 @@ class SupabaseClient(
             }
         }
 
+    /**
+     * Ensures a row exists in public.profiles for the authenticated user without creating duplicates.
+     * Falls back cleanly if the remote table doesn't yet have an `email` column.
+     * Callers treat failures as non-fatal so successful Auth sessions are never canceled by DB hiccups.
+     */
     suspend fun ensureProfileRow(
         accessToken: String,
         userId: String,
@@ -627,68 +636,6 @@ class SupabaseClient(
             }
         }
 
-    /**
-     * Verifies a signup OTP code sent to the user's email (POST /auth/v1/verify).
-     */
-    suspend fun verifySignupOtp(email: String, token: String, fallbackDisplayName: String = ""): Result<AuthResultData> =
-        withContext(Dispatchers.IO) {
-            try {
-                val payload = JSONObject()
-                    .put("email", email.trim())
-                    .put("token", token.trim())
-                    .put("type", "signup")
-                val url = "${baseUrl()}/auth/v1/verify"
-                val req = baseHeaders(
-                    Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
-                ).build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        return@withContext Result.failure(buildHttpFailure(resp.code, body))
-                    }
-                    val json = JSONObject(body)
-                    val accessToken = json.optString("access_token")
-                    val parsed = extractAuthUser(
-                        json = json,
-                        accessToken = accessToken,
-                        refreshToken = json.optString("refresh_token"),
-                        fallbackEmail = email.trim()
-                    )
-                    Result.success(
-                        parsed.copy(
-                            displayName = fallbackDisplayName.trim().ifBlank { parsed.displayName }
-                        )
-                    )
-                }
-            } catch (t: Throwable) {
-                Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
-            }
-        }
-
-    /**
-     * Resends the signup confirmation OTP code (POST /auth/v1/resend).
-     */
-    suspend fun resendSignupOtp(email: String): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val payload = JSONObject()
-                .put("email", email.trim())
-                .put("type", "signup")
-            val url = "${baseUrl()}/auth/v1/resend"
-            val req = baseHeaders(
-                Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
-            ).build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(buildHttpFailure(resp.code, body))
-                }
-                Result.success(Unit)
-            }
-        } catch (t: Throwable) {
-            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
-        }
-    }
-
     suspend fun resetPassword(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val payload = JSONObject().put("email", email.trim())
@@ -724,6 +671,9 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Checks server-side admin_roles table using the user's JWT so RLS enforces authorization.
+     */
     suspend fun verifyServerAdminRole(accessToken: String, userId: String): Boolean =
         withContext(Dispatchers.IO) {
             if (accessToken.isBlank() || userId.isBlank()) return@withContext false
@@ -860,6 +810,10 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Uploads an image selected via Android Photo Picker to Supabase Storage.
+     * Validates MIME type (image/jpeg, image/png, image/webp) and max size (10MB).
+     */
     suspend fun uploadImage(
         context: Context,
         bucket: String,
