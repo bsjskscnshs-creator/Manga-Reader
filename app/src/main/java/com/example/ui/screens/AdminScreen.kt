@@ -150,10 +150,10 @@ fun AdminScreen(
     var rejectingPending by remember { mutableStateOf<PendingContentEntity?>(null) }
     var showAddCategory by remember { mutableStateOf(false) }
     var showBulkMangaDex by remember { mutableStateOf(false) }
-    val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle()
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
-    val isBulkSyncing by viewModel.isBulkSyncingChapters.collectAsStateWithLifecycle()
-    val bulkSyncProgress by viewModel.bulkSyncProgress.collectAsStateWithLifecycle()
+    val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle(initialValue = emptyList())
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val isBulkSyncing by viewModel.isBulkSyncingChapters.collectAsStateWithLifecycle(initialValue = false)
+    val bulkSyncProgress by viewModel.bulkSyncProgress.collectAsStateWithLifecycle(initialValue = null)
     var bulkSyncArabicOnly by remember { mutableStateOf(false) }
     var selectedMangaIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDeleteManga by remember { mutableStateOf<MangaEntity?>(null) }
