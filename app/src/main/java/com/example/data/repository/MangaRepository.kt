@@ -2440,3 +2440,4 @@ class MangaRepository(
         fun formatChapterNumber(num: Double): String = ChapterOrdering.formatNumber(num)
     }
 }
+
