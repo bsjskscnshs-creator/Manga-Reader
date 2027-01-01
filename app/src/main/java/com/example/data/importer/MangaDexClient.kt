@@ -88,7 +88,7 @@ data class MangaDexAtHomeResult(
 /**
  * Official public MangaDex API v5 client.
  * - No API key required.
- * - Enforces Arabic-only chapter feeds by default.
+ * - Supports Arabic + English feeds with automatic English fallback.
  * - Full sequential pagination from chapter 1 to latest, supporting decimals (e.g. 10.5).
  */
 class MangaDexClient(
@@ -113,7 +113,7 @@ class MangaDexClient(
         sort: String = "followedCount",
         limit: Int = 20,
         offset: Int = 0,
-        availableTranslatedLanguages: List<String> = listOf("ar")
+        availableTranslatedLanguages: List<String> = listOf("ar", "en")
     ): Result<MangaDexSearchResult> = withContext(Dispatchers.IO) {
         val base = "$API_BASE_URL/manga".toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex URL"))
@@ -161,17 +161,17 @@ class MangaDexClient(
 
     suspend fun fetchChapters(
         mangaExternalId: String,
-        translatedLanguages: List<String> = listOf("ar"),
+        translatedLanguages: List<String> = listOf("ar", "en"),
         limit: Int = 100,
         offset: Int = 0,
-        arabicOnly: Boolean = true,
+        arabicOnly: Boolean = false,
         orderAsc: Boolean = true
     ): Result<List<MangaDexChapterDto>> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex ID"))
         val base = "$API_BASE_URL/manga/$cleanId/feed".toHttpUrlOrNull()
             ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex feed URL"))
-        val effectiveLanguages = if (arabicOnly) listOf("ar") else translatedLanguages.ifEmpty { listOf("ar") }
+        val effectiveLanguages = if (arabicOnly) listOf("ar") else translatedLanguages.ifEmpty { listOf("ar", "en") }
         val builder = base.newBuilder()
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
             .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
@@ -194,16 +194,16 @@ class MangaDexClient(
 
     suspend fun fetchAllChaptersDetailed(
         mangaExternalId: String,
-        translatedLanguages: List<String> = listOf("ar"),
-        arabicOnly: Boolean = true,
-        allowEnglishFallback: Boolean = false,
+        translatedLanguages: List<String> = listOf("ar", "en"),
+        arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = true,
         maxChapters: Int = 5000
     ): Result<MangaDexFeedResult> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("معرّف العمل على MangaDex فارغ (external_id missing)."))
         }
-        val primaryLangs = if (arabicOnly) listOf("ar") else translatedLanguages.ifEmpty { listOf("ar") }
+        val primaryLangs = if (arabicOnly) listOf("ar") else translatedLanguages.ifEmpty { listOf("ar", "en") }
         val primaryRes = paginateFeed(cleanId, primaryLangs, maxChapters)
         if (primaryRes.isFailure) return@withContext primaryRes
 
@@ -230,12 +230,12 @@ class MangaDexClient(
     }
 
     /**
-     * Arabic-strict backfill by default. Only includes English chapters if [allowEnglishFallback] is explicitly true.
+     * Fetches Arabic chapters first and fills missing chapters from English when [allowEnglishFallback] is true.
      */
     suspend fun backfillChaptersDetailed(
         mangaExternalId: String,
         maxChapters: Int = 5000,
-        allowEnglishFallback: Boolean = false
+        allowEnglishFallback: Boolean = true
     ): Result<MangaDexFeedResult> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) {
@@ -415,14 +415,14 @@ class MangaDexClient(
 
     suspend fun fetchAllChapters(
         mangaExternalId: String,
-        translatedLanguages: List<String> = listOf("ar"),
-        arabicOnly: Boolean = true,
+        translatedLanguages: List<String> = listOf("ar", "en"),
+        arabicOnly: Boolean = false,
         maxChapters: Int = 5000
     ): Result<List<MangaDexChapterDto>> = fetchAllChaptersDetailed(
         mangaExternalId = mangaExternalId,
         translatedLanguages = translatedLanguages,
         arabicOnly = arabicOnly,
-        allowEnglishFallback = false,
+        allowEnglishFallback = true,
         maxChapters = maxChapters
     ).map { it.chapters }
 
