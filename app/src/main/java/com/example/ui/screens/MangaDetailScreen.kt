@@ -96,6 +96,9 @@ import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MangaDetailScreen(
@@ -123,6 +126,7 @@ fun MangaDetailScreen(
     val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle(initialValue = true)
     val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle(initialValue = emptyMap<String, Boolean>())
     val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle(initialValue = false)
+
     var selectedTab by remember(mangaId) { mutableIntStateOf(1) } // 0 = Details, 1 = Chapters
     var chapterSearchQuery by remember(mangaId) { mutableStateOf("") }
     var isMultiSelectMode by remember(mangaId) { mutableStateOf(false) }
@@ -176,9 +180,9 @@ fun MangaDetailScreen(
     val currentManga = manga ?: return
     val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" ||
         currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
-    val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
+    val chapterDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
-    val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
+
     val similar = remember(allManga, currentManga) {
         val cats = currentManga.categoriesCsv.lowercase().split(",").map { it.trim() }.filter { it.isNotBlank() }
         allManga.filter { it.id != currentManga.id }.sortedByDescending { other ->
@@ -852,8 +856,8 @@ fun MangaDetailScreen(
                         val isRead = ch.id in readChapterIds
                         val isDownloaded = ch.id in downloadedChapterIds
                         val dlProgress = chapterDownloadProgress[ch.id]
-                            if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
-                        }
+                        val pubDate = if (ch.publishedAt > 0L) chapterDateFmt.format(Date(ch.publishedAt)) else ""
+
                         DetailChapterRow(
                             chapter = ch,
                             coverUrl = currentManga.coverUrl,
@@ -973,7 +977,7 @@ fun MangaDetailScreen(
                 )
                 showReportDialog = false
             }
-    
+        )
     }
 }
 
