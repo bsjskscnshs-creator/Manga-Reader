@@ -43,7 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -374,13 +374,13 @@ fun MangaDetailScreen(
                         }
                     }
 
-                    // Description
+                    // Short teaser description above tabs (full description lives cleanly inside Details tab)
                     if (currentManga.description.isNotBlank()) {
                         Text(
                             text = currentManga.description,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 4,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -801,13 +801,11 @@ fun MangaDetailScreen(
                         }
                     }
                 } else {
-                    if (chapterArabicOnly && gapSummary.missingArabicCount > 0 && chapterSearchQuery.isBlank()) {
+                    val activeGapRanges = if (chapterArabicOnly) gapSummary.missingArabicRanges else gapSummary.missingRanges
+                    if (activeGapRanges.isNotEmpty() && chapterSearchQuery.isBlank()) {
                         item {
-                            val startArNote = gapSummary.firstArabicChapter?.let { firstAr ->
-                                if (firstAr > 1.0 && gapSummary.minChapter < firstAr) {
-                                    " (${ChapterOrdering.formatNumber(gapSummary.minChapter)} → ${ChapterOrdering.formatNumber(firstAr)})"
-                                } else ""
-                            }.orEmpty()
+                            val rangesText = activeGapRanges.take(4).joinToString("، ") +
+                                if (activeGapRanges.size > 4) "…" else ""
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = StatusAmber.copy(alpha = 0.11f),
@@ -825,18 +823,24 @@ fun MangaDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "${strings.missingArabicGapNotice}$startArNote · +${gapSummary.missingArabicCount}",
+                                        text = if (chapterArabicOnly && gapSummary.missingArabicCount > 0) {
+                                            "${strings.missingArabicGapNotice} ($rangesText)"
+                                        } else {
+                                            "فجوات مفقودة: $rangesText"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StatusAmber,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    TextButton(
-                                        onClick = { chapterArabicOnly = false },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("show_available_version_btn")
-                                    ) {
-                                        Text(strings.showAvailableVersion, color = AuroraCyan, maxLines = 1)
+                                    if (chapterArabicOnly && gapSummary.nonArabicCount > 0) {
+                                        TextButton(
+                                            onClick = { chapterArabicOnly = false },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("show_available_version_btn")
+                                        ) {
+                                            Text(strings.showAvailableVersion, color = AuroraCyan, maxLines = 1)
+                                        }
                                     }
                                 }
                             }
@@ -917,30 +921,42 @@ fun MangaDetailScreen(
             }
         }
 
-        // Bottom Floating Action Button (FAB) with Book Icon to start or resume reading
+        // Bottom Extended Floating Action Button (FAB) to start from Ch. 1 or resume last saved point
         if (fabTargetChapter != null) {
-            FloatingActionButton(
+            val isResuming = matchedHistoryChapter != null && history != null
+            val fabNum = ChapterOrdering.formatNumber(fabTargetChapter.chapterNumber)
+            ExtendedFloatingActionButton(
                 onClick = {
-                    val page = if (matchedHistoryChapter != null && history != null) {
-                        history!!.lastPage.coerceAtLeast(1)
-                    } else 1
+                    val page = if (isResuming) history!!.lastPage.coerceAtLeast(1) else 1
                     onOpenReader(currentManga.id, fabTargetChapter.id, page)
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = null
+                    )
+                },
+                text = {
+                    Text(
+                        text = if (isResuming) {
+                            "${strings.resumeReading} · $fabNum"
+                        } else {
+                            "${strings.startFromFirstChapter} $fabNum"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 },
                 containerColor = ElectricViolet,
                 contentColor = Color.White,
-                shape = CircleShape,
+                shape = RoundedCornerShape(18.dp),
                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(16.dp)
                     .testTag("detail_read_fab")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                    contentDescription = if (matchedHistoryChapter != null) strings.resumeReading else strings.startReading
-                )
-            }
+            )
         }
     }
 

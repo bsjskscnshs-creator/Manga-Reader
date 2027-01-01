@@ -410,11 +410,33 @@ class ChapterSyncPipelineTest {
             .build()
 
         val mdx = MangaDexClient(httpClient = fakeClient, resolveHostCheck = false, minRequestIntervalMs = 0L)
-        val result = mdx.fetchAllChaptersDetailed("55555555-5555-5555-5555-555555555555").getOrThrow()
+        val result = mdx.fetchAllChaptersDetailed(
+            mangaExternalId = "55555555-5555-5555-5555-555555555555",
+            arabicOnly = false
+        ).getOrThrow()
 
         assertEquals(listOf(0, 100), requestedOffsets)
         assertEquals(140, result.chapters.size)
         assertEquals(1.0, result.chapters.first().chapterNumber, 0.001)
         assertEquals(150.0, result.chapters.last().chapterNumber, 0.001)
+    }
+
+    @Test
+    fun analyzeGaps_detectsExactMissingRanges() {
+        val sample = listOf(126.0, 127.0, 128.0, 129.0, 146.0).mapIndexed { idx, num ->
+            com.example.data.local.ChapterEntity(
+                id = "ch-$idx",
+                mangaId = "m1",
+                chapterNumber = num,
+                title = "",
+                language = "ar",
+                pagesCount = 18,
+                approvalStatus = "approved"
+            )
+        }
+        val gaps = com.example.core.ChapterOrdering.analyzeGaps(sample)
+        assertEquals(listOf("1-125", "130-145"), gaps.missingRanges)
+        assertEquals(listOf("1-125", "130-145"), gaps.missingArabicRanges)
+        assertEquals(141, gaps.missingIntegerCount)
     }
 }

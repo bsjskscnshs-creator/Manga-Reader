@@ -74,7 +74,8 @@ data class ChapterSyncReport(
     val fallbackAddedCount: Int = 0,
     val firstChapterNumber: Double? = null,
     val lastChapterNumber: Double? = null,
-    val pagesWalked: Int = 0
+    val pagesWalked: Int = 0,
+    val missingRanges: List<String> = emptyList()
 )
 
 data class BulkChapterSyncReport(
@@ -1830,12 +1831,17 @@ class MangaRepository(
             queued++
         }
 
+        val notes = buildList {
+            fetchResult.fallbackNotice?.takeIf { it.isNotBlank() }?.let(::add)
+            fetchResult.errorMessage?.takeIf { it.isNotBlank() }?.let(::add)
+            addAll(errors)
+        }
         val completed = runningJob.copy(
-            status = if (errors.isEmpty() && fetchResult.errorMessage == null) "completed" else "partial",
+            status = if (errors.isEmpty() && fetchResult.errorMessage == null && fetchResult.fallbackNotice == null) "completed" else "partial",
             itemsFetched = fetchResult.items.size,
             itemsQueued = queued,
             duplicatesSkipped = skipped,
-            errorMessage = (listOfNotNull(fetchResult.errorMessage) + errors).take(3).joinToString(" | ").ifBlank { null },
+            errorMessage = notes.take(3).joinToString(" | ").ifBlank { null },
             finishedAt = System.currentTimeMillis()
         )
         adminDao.upsertImportJob(completed)
@@ -1978,12 +1984,14 @@ class MangaRepository(
         val latestAt = chapterDao.latestPublishedAtForManga(manga.id) ?: System.currentTimeMillis()
         mangaDao.updateChapterStats(manga.id, total, latestAt, System.currentTimeMillis())
 
-        // Push newly synced chapters in batches to Supabase so ALL users & new accounts see them
+        // Push newly synced chapters and always repair stale manga.chapters_count in Supabase
         val session = preferences.getSessionSnapshot()
-        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured && toInsert.isNotEmpty()) {
-            upsertChaptersBatchRemote(toInsert, session.accessToken)
+        if (session.isSignedIn && session.isAdminVerified && SupabaseConfig.isConfigured) {
+            if (toInsert.isNotEmpty()) {
+                upsertChaptersBatchRemote(toInsert, session.accessToken)
+            }
             val updatedManga = mangaDao.getMangaById(manga.id)
-            if (updatedManga != null) {
+            if (updatedManga != null && (toInsert.isNotEmpty() || manga.chaptersCount != total)) {
                 upsertMangaRemote(updatedManga, session.accessToken)
             }
         }
@@ -2004,6 +2012,7 @@ class MangaRepository(
             }
         }
         val allNow = chapterDao.getAllForManga(manga.id).filter { it.chapterNumber.isFinite() }
+        val gapsNow = ChapterOrdering.analyzeGaps(allNow)
         Result.success(
             ChapterSyncReport(
                 addedCount = addedCount,
@@ -2017,7 +2026,8 @@ class MangaRepository(
                 fallbackAddedCount = fallbackAddedCount,
                 firstChapterNumber = allNow.minOfOrNull { it.chapterNumber } ?: feed.firstChapterNumber,
                 lastChapterNumber = allNow.maxOfOrNull { it.chapterNumber } ?: feed.lastChapterNumber,
-                pagesWalked = feed.pagesWalked
+                pagesWalked = feed.pagesWalked,
+                missingRanges = gapsNow.missingRanges
             )
         )
     }

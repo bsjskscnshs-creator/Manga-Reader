@@ -58,7 +58,9 @@ data class UnifiedImportQuery(
 data class UnifiedImportResult(
     val items: List<PendingContentEntity>,
     val totalAvailable: Int = 0,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val usedFallbackSource: String? = null,
+    val fallbackNotice: String? = null
 )
 
 /**

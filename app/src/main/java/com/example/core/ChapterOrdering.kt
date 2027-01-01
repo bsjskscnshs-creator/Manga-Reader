@@ -143,12 +143,15 @@ object ChapterOrdering {
         val nonArabicCount: Int = 0,
         val firstArabicChapter: Double? = null,
         val missingArabicCount: Int = 0,
-        val missingIntegerCount: Int = 0
+        val missingIntegerCount: Int = 0,
+        val missingRanges: List<String> = emptyList(),
+        val missingArabicRanges: List<String> = emptyList()
     )
 
     /**
-     * Computes numeric range, Arabic vs non-Arabic coverage, and missing chapter gaps
-     * (e.g. Kimetsu no Yaiba having Arabic from 118+ while English covers 1..117).
+     * Computes numeric range, Arabic vs non-Arabic coverage, and exact missing chapter gap ranges
+     * (e.g. Kimetsu no Yaiba having Arabic from 118+ while missing 1-117, or mid-series gaps 126-129).
+     * Never treats [min_existing .. max_existing] as complete.
      */
     fun analyzeGaps(chapters: List<ChapterEntity>): ChapterGapSummary {
         val approved = chapters.filter {
@@ -174,9 +177,19 @@ object ChapterOrdering {
         val allNums = approved.map { it.chapterNumber }.sorted()
         val minCh = allNums.first()
         val maxCh = allNums.last()
-        val integerPresent = approved.map { it.chapterNumber.toInt() }.filter { it >= 1 }.toSet()
         val maxInt = maxCh.toInt().coerceAtMost(5000)
-        val missingInt = if (maxInt >= 1) (1..maxInt).count { it !in integerPresent } else 0
+
+        val integerPresent = approved.map { it.chapterNumber.toInt() }.filter { it >= 1 }.toSet()
+        val missingInts = if (maxInt >= 1) (1..maxInt).filter { it !in integerPresent } else emptyList()
+        val missingRanges = compressToRanges(missingInts)
+
+        val arabicIntPresent = approved
+            .filter { it.language.trim().lowercase() == "ar" }
+            .map { it.chapterNumber.toInt() }
+            .filter { it >= 1 }
+            .toSet()
+        val missingArInts = if (maxInt >= 1) (1..maxInt).filter { it !in arabicIntPresent } else emptyList()
+        val missingArabicRanges = compressToRanges(missingArInts)
 
         return ChapterGapSummary(
             minChapter = minCh,
@@ -186,8 +199,29 @@ object ChapterOrdering {
             nonArabicCount = nonArabicKeys.size,
             firstArabicChapter = arabicNums.firstOrNull(),
             missingArabicCount = (nonArabicKeys - arabicKeys).size,
-            missingIntegerCount = missingInt
+            missingIntegerCount = missingInts.size,
+            missingRanges = missingRanges,
+            missingArabicRanges = missingArabicRanges
         )
+    }
+
+    private fun compressToRanges(sortedMissing: List<Int>): List<String> {
+        if (sortedMissing.isEmpty()) return emptyList()
+        val ranges = mutableListOf<String>()
+        var start = sortedMissing.first()
+        var prev = start
+        for (i in 1 until sortedMissing.size) {
+            val cur = sortedMissing[i]
+            if (cur == prev + 1) {
+                prev = cur
+            } else {
+                ranges.add(if (start == prev) "$start" else "$start-$prev")
+                start = cur
+                prev = cur
+            }
+        }
+        ranges.add(if (start == prev) "$start" else "$start-$prev")
+        return ranges
     }
 
     /**

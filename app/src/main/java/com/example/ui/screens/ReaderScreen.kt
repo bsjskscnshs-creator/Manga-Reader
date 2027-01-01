@@ -9,9 +9,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +36,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
@@ -233,11 +239,22 @@ fun ReaderScreen(
         }
     }
 
+    // Safety timeout so center % loader never stalls permanently if image callbacks are skipped
+    var loaderTimedOut by remember(chapterId) { mutableStateOf(false) }
+    LaunchedEffect(chapterId, isAnchorMetadataLoading) {
+        if (isAnchorMetadataLoading) {
+            loaderTimedOut = false
+            return@LaunchedEffect
+        }
+        delay(2200L)
+        loaderTimedOut = true
+    }
+
     // Compute exact percentage for the center loader until the first page renders
     val anchorPages = anchorSegment?.pages.orEmpty()
     val anchorResolvedCount = anchorPages.count { resolvedPageIds[it.id] == true }
     val isAnchorNovel = anchorChapter?.bodyText?.isNotBlank() == true && anchorPages.isEmpty()
-    val showCenterPercentLoader = !isAnchorNovel && anchorSegment?.error == null && (
+    val showCenterPercentLoader = !isAnchorNovel && !loaderTimedOut && anchorSegment?.error == null && (
         isAnchorMetadataLoading || (anchorPages.isNotEmpty() && anchorResolvedCount == 0)
         )
     val loaderPercent = remember(isAnchorMetadataLoading, metadataLoadPercent, anchorPages.size, anchorResolvedCount) {
@@ -336,14 +353,31 @@ fun ReaderScreen(
     LaunchedEffect(activeChapterId, segments) {
         val seg = segments.firstOrNull { it.chapter.id == activeChapterId }
         if (seg != null && seg.pages.isNotEmpty()) {
-            activeTotalPages = seg.pages.size
+            val safeTotal = seg.pages.size.coerceAtLeast(1)
+            activeTotalPages = safeTotal
+            if (activePage > safeTotal) activePage = safeTotal
+            if (activePage < 1) activePage = 1
         }
+    }
+
+    // Helper: immediately mark chapter finished & save progress (Room + Supabase)
+    fun saveChapterCompletionNow(finished: ChapterEntity, totalPagesHint: Int) {
+        val total = totalPagesHint.coerceAtLeast(1)
+        viewModel.markChapterRead(finished.id)
+        viewModel.saveProgress(
+            mangaId = mangaId,
+            chapterId = finished.id,
+            chapterNumber = finished.chapterNumber,
+            chapterTitle = finished.title,
+            page = total,
+            totalPages = total
+        )
     }
 
     // Debounced Continue Reading auto-save
     LaunchedEffect(activeChapterId, activePage, activeTotalPages) {
         val ch = activeChapter ?: return@LaunchedEffect
-        if (activeTotalPages <= 0) return@LaunchedEffect
+        val safeTotal = activeTotalPages.coerceAtLeast(1)
         val seg = segments.firstOrNull { it.chapter.id == ch.id }
         val hasContent = (seg?.pages?.isNotEmpty() == true) || ch.bodyText.isNotBlank()
         if (!hasContent) return@LaunchedEffect
@@ -353,8 +387,8 @@ fun ReaderScreen(
             chapterId = ch.id,
             chapterNumber = ch.chapterNumber,
             chapterTitle = ch.title,
-            page = activePage.coerceIn(1, activeTotalPages),
-            totalPages = activeTotalPages
+            page = activePage.coerceIn(1, safeTotal),
+            totalPages = safeTotal
         )
     }
 
@@ -505,6 +539,15 @@ fun ReaderScreen(
         }
     }
 
+    // Pause auto-scroll immediately whenever the user starts dragging manually
+    LaunchedEffect(verticalListState.interactionSource) {
+        verticalListState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start && isAutoScrolling) {
+                isAutoScrolling = false
+            }
+        }
+    }
+
     // Auto-hide overlay controls when user drags/scrolls vertically
     LaunchedEffect(verticalListState.isScrollInProgress, settings.mode) {
         if (settings.mode == ReaderMode.VERTICAL && verticalListState.isScrollInProgress && showChrome) {
@@ -529,20 +572,23 @@ fun ReaderScreen(
         val (currentItem, lastVisibleIdx, total) = visibleTracking
         when (currentItem) {
             is ReaderFeedItem.PageItem -> {
+                val safeTotal = currentItem.totalPages.coerceAtLeast(1)
+                val safePage = currentItem.pageNumber.coerceIn(1, safeTotal)
                 if (activeChapterId != currentItem.chapterId) {
                     activeChapterId = currentItem.chapterId
                     viewModel.markChapterRead(currentItem.chapterId)
                 }
-                activePage = currentItem.pageNumber
-                activeTotalPages = currentItem.totalPages
+                // Update total BEFORE page so pill never momentarily displays e.g. 18 / 1
+                activeTotalPages = safeTotal
+                activePage = safePage
             }
             is ReaderFeedItem.NovelTextItem -> {
                 if (activeChapterId != currentItem.chapterId) {
                     activeChapterId = currentItem.chapterId
                     viewModel.markChapterRead(currentItem.chapterId)
                 }
-                activePage = 1
                 activeTotalPages = 1
+                activePage = 1
             }
             else -> Unit
         }
@@ -666,11 +712,20 @@ fun ReaderScreen(
                                     )
                                 }
                                 is ReaderFeedItem.ChapterDividerItem -> {
-                                    ChapterTransitionDivider(
+                                    val finishedSeg = segments.firstOrNull { it.chapter.id == item.finishedChapter.id }
+                                    EndOfChapterCard(
                                         finishedNumber = ChapterOrdering.formatNumber(item.finishedChapter.chapterNumber),
                                         nextNumber = ChapterOrdering.formatNumber(item.nextChapter.chapterNumber),
+                                        nextTitle = item.nextChapter.title,
                                         endLabel = strings.endOfChapterLabel,
-                                        nextLabel = strings.nextChapterBanner
+                                        nextLabel = strings.nextChapterBanner,
+                                        onNextChapter = {
+                                            saveChapterCompletionNow(
+                                                item.finishedChapter,
+                                                finishedSeg?.pages?.size ?: 1
+                                            )
+                                            onSwitchChapter(item.nextChapter.id, 1)
+                                        }
                                     )
                                 }
                                 is ReaderFeedItem.SeriesEndItem -> {
@@ -759,9 +814,11 @@ fun ReaderScreen(
                                     pageCount = { pagedPages.size }
                                 )
                                 LaunchedEffect(pagerState.currentPage, pagedPages.size) {
+                                    val safeTotal = pagedPages.size.coerceAtLeast(1)
+                                    val safePage = (pagerState.currentPage + 1).coerceIn(1, safeTotal)
                                     activeChapterId = chapterId
-                                    activePage = pagerState.currentPage + 1
-                                    activeTotalPages = pagedPages.size
+                                    activeTotalPages = safeTotal
+                                    activePage = safePage
                                     viewModel.markChapterRead(chapterId)
                                     for (offset in listOf(1, 2, -1)) {
                                         val adj = pagedPages.getOrNull(pagerState.currentPage + offset)
@@ -906,7 +963,13 @@ fun ReaderScreen(
                 prevContentDesc = strings.prevChapter,
                 nextContentDesc = strings.nextChapter,
                 onPrevChapter = { prevChapter?.let { onSwitchChapter(it.id, 1) } },
-                onNextChapter = { nextChapter?.let { onSwitchChapter(it.id, 1) } },
+                onNextChapter = {
+                    val currentCh = activeChapter
+                    if (currentCh != null) {
+                        saveChapterCompletionNow(currentCh, activeTotalPages)
+                    }
+                    nextChapter?.let { onSwitchChapter(it.id, 1) }
+                },
                 onJumpToPage = { target ->
                     activePage = target
                     jumpToPageRequest = activeChapterId to target
@@ -986,33 +1049,87 @@ fun ReaderScreen(
 }
 
 @Composable
-private fun ChapterTransitionDivider(
+private fun EndOfChapterCard(
     finishedNumber: String,
     nextNumber: String,
+    nextTitle: String,
     endLabel: String,
-    nextLabel: String
+    nextLabel: String,
+    onNextChapter: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(ObsidianBlack)
-            .padding(horizontal = 20.dp, vertical = 22.dp),
+            .padding(horizontal = 20.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        HorizontalDivider(color = ElectricViolet.copy(alpha = 0.45f))
+        HorizontalDivider(color = ElectricViolet.copy(alpha = 0.4f))
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             color = ElevatedObsidian,
-            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f))
+            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reader_end_of_chapter_card")
         ) {
-            Text(
-                text = "$endLabel $finishedNumber · $nextLabel: $nextNumber",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = AuroraCyan,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = AuroraCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "$endLabel $finishedNumber",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = AuroraCyan
+                    )
+                }
+                Text(
+                    text = if (nextTitle.isNotBlank()) {
+                        "$nextLabel: $nextNumber · $nextTitle"
+                    } else {
+                        "$nextLabel: $nextNumber"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.88f),
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onNextChapter,
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("reader_end_next_chapter_btn")
+                ) {
+                    Text(
+                        text = "$nextLabel $nextNumber",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
         HorizontalDivider(color = HairlineSlate)
     }
@@ -1150,16 +1267,35 @@ private fun ZoomableMangaPage(
                     }
                 )
             }
+            // Non-conflicting multi-touch zoom & zoomed-only pan:
+            // Single-finger vertical drag at scale == 1f is NEVER consumed so LazyColumn scrolls smoothly!
             .pointerInput(page.id) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val next = (scale * zoom).coerceIn(1f, 4f)
-                    scale = next
-                    offset = if (next > 1f) {
-                        Offset(
-                            (offset.x + pan.x).coerceIn(-600f, 600f),
-                            (offset.y + pan.y).coerceIn(-800f, 800f)
-                        )
-                    } else Offset.Zero
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val shouldHandle = pressedCount >= 2 || scale > 1.02f
+                        if (shouldHandle) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                            val maxX = ((size.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((size.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                            scale = nextScale
+                            offset = if (nextScale > 1.02f) {
+                                Offset(
+                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                )
+                            } else {
+                                Offset.Zero
+                            }
+                            event.changes.forEach { change ->
+                                if (change.pressed) change.consume()
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             }
             .graphicsLayer {
@@ -1187,25 +1323,52 @@ private fun ZoomableMangaPage(
             error = { errorState ->
                 val rawErr = errorState.result.throwable.message.orEmpty()
                 val label = when {
-                    rawErr.contains("404") || rawErr.contains("410") -> "#$pageNumber · 404 (غير متوفرة)"
-                    rawErr.contains("429") -> "#$pageNumber · 429 (ضغط مؤقت)"
-                    rawErr.contains("403") -> "#$pageNumber · 403 (مرفوض)"
-                    else -> "#$pageNumber"
+                    rawErr.contains("404") || rawErr.contains("410") -> "صفحة #$pageNumber · غير متوفرة (404)"
+                    rawErr.contains("429") -> "صفحة #$pageNumber · ضغط مؤقت (429)"
+                    rawErr.contains("403") -> "صفحة #$pageNumber · مرفوض (403)"
+                    rawErr.contains("timeout", ignoreCase = true) -> "صفحة #$pageNumber · انتهت المهلة"
+                    else -> "تعذر تحميل صفحة #$pageNumber"
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(220.dp)
-                        .background(ElevatedObsidian)
-                        .clickable { retryToken++ },
+                        .background(ElevatedObsidian),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = StatusAmber)
-                        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = StatusAmber,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = label,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(
+                            onClick = { retryToken++ },
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reader_page_retry_$pageNumber")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("إعادة المحاولة", color = AuroraCyan)
+                        }
                     }
                 }
             },

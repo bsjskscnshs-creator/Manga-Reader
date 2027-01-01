@@ -163,8 +163,8 @@ class MangaDexClient(
         translatedLanguages: List<String> = listOf("ar", "en"),
         limit: Int = 100,
         offset: Int = 0,
-        arabicOnly: Boolean = false,
-        orderAsc: Boolean = false
+        arabicOnly: Boolean = true,
+        orderAsc: Boolean = true
     ): Result<List<MangaDexChapterDto>> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex ID"))
@@ -200,9 +200,9 @@ class MangaDexClient(
     suspend fun fetchAllChaptersDetailed(
         mangaExternalId: String,
         translatedLanguages: List<String> = listOf("ar", "en"),
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = false,
-        maxChapters: Int = 2500
+        maxChapters: Int = 5000
     ): Result<MangaDexFeedResult> = withContext(Dispatchers.IO) {
         val cleanId = mangaExternalId.trim()
         if (cleanId.isBlank()) {
@@ -305,6 +305,7 @@ class MangaDexClient(
         var emptyPagesSkipped = 0
         var lastError: Throwable? = null
         val failedOffsets = mutableListOf<Int>()
+        var consecutiveFailures = 0
 
         for (page in 0 until maxPages) {
             val base = "$API_BASE_URL/manga/$cleanId/feed".toHttpUrlOrNull()
@@ -324,16 +325,32 @@ class MangaDexClient(
             val url = builder.build().toString()
             var res = executeGetJson(url)
             var retries = 0
-            while (res.isFailure && retries < 2) {
+            while (res.isFailure && retries < 3) {
                 retries++
-                delay(if (retries == 1) 600L else 1400L)
+                val isRateLimited = (res.exceptionOrNull() as? MangaDexHttpException)?.httpCode == 429
+                val waitMs = when {
+                    isRateLimited && retries == 1 -> 1200L
+                    isRateLimited && retries == 2 -> 2500L
+                    isRateLimited -> 4200L
+                    retries == 1 -> 600L
+                    retries == 2 -> 1400L
+                    else -> 2500L
+                }
+                delay(waitMs)
                 res = executeGetJson(url)
             }
             if (res.isFailure) {
                 lastError = res.exceptionOrNull()
                 failedOffsets.add(offset)
+                consecutiveFailures++
+                offset += pageSize
+                // Continue walking remaining known offsets instead of aborting on one transient glitch
+                if (totalRemote > 0 && offset < totalRemote && consecutiveFailures < 3) {
+                    continue
+                }
                 break
             }
+            consecutiveFailures = 0
             pagesWalked++
             val raw = res.getOrThrow()
             val stats = parseChaptersFeedPageWithStats(raw)
@@ -343,7 +360,6 @@ class MangaDexClient(
             collected.addAll(stats.chapters)
             offset += pageSize
             // Loop strictly until data is empty or offset has exhausted remote total.
-            // Do NOT break early on rawDataCount < pageSize if totalRemote indicates more rows remain.
             if (stats.rawDataCount == 0) break
             if (totalRemote > 0 && offset >= totalRemote) break
             if (totalRemote == 0 && stats.rawDataCount < pageSize) break
@@ -390,8 +406,8 @@ class MangaDexClient(
     suspend fun fetchAllChapters(
         mangaExternalId: String,
         translatedLanguages: List<String> = listOf("ar", "en"),
-        arabicOnly: Boolean = false,
-        maxChapters: Int = 2500
+        arabicOnly: Boolean = true,
+        maxChapters: Int = 5000
     ): Result<List<MangaDexChapterDto>> = fetchAllChaptersDetailed(
         mangaExternalId = mangaExternalId,
         translatedLanguages = translatedLanguages,

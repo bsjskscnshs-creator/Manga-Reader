@@ -129,26 +129,75 @@ class SourceImporterEngine(
     suspend fun bulkImportUnified(
         source: SourceEntity,
         jobId: String,
-        query: UnifiedImportQuery
+        query: UnifiedImportQuery,
+        allowAutoFallback: Boolean = true
     ): UnifiedImportResult = withContext(Dispatchers.IO) {
-        when (source.adapterType.trim().lowercase()) {
-            JikanSourceClient.ADAPTER_TYPE -> jikanClient.search(source, jobId, query)
-            AniListSourceClient.ADAPTER_TYPE -> aniListClient.search(source, jobId, query)
-            else -> {
-                val res = fetchMangaDexPending(
-                    source = source,
-                    jobId = jobId,
-                    query = query.query,
-                    originalLanguages = query.origin.mdxLanguages,
-                    tagIds = query.tagIds,
-                    statuses = query.statuses,
-                    sort = query.sort,
-                    limit = query.limit,
-                    offset = query.offset,
-                    arabicOnly = query.arabicOnly
+        val primaryType = source.adapterType.trim().lowercase().ifBlank { "mangadex" }
+        val primaryResult = runSingleAdapter(primaryType, source, jobId, query)
+        if (!allowAutoFallback || primaryResult.items.isNotEmpty()) {
+            return@withContext primaryResult
+        }
+
+        // Fallback chain across the 3 adapters when primary fails (429/timeout) or yields 0 hits
+        val fallbackOrder = listOf("mangadex", AniListSourceClient.ADAPTER_TYPE, JikanSourceClient.ADAPTER_TYPE)
+            .filter { it != primaryType }
+        val errors = mutableListOf<String>()
+        primaryResult.errorMessage?.takeIf { it.isNotBlank() }?.let { errors.add("$primaryType: $it") }
+
+        for (fbType in fallbackOrder) {
+            val fbRes = runSingleAdapter(fbType, source, jobId, query)
+            if (fbRes.items.isNotEmpty()) {
+                val label = when (fbType) {
+                    JikanSourceClient.ADAPTER_TYPE -> "Jikan (MAL)"
+                    AniListSourceClient.ADAPTER_TYPE -> "AniList"
+                    else -> "MangaDex"
+                }
+                val note = if (primaryResult.errorMessage != null) {
+                    "تعذر الجلب من $primaryType وتم استخدام المصدر البديل $label تلقائياً."
+                } else {
+                    "لا توجد نتائج في $primaryType، تم الجلب من المصدر البديل $label."
+                }
+                return@withContext fbRes.copy(
+                    usedFallbackSource = fbType,
+                    fallbackNotice = note
                 )
-                UnifiedImportResult(items = res.fetchedItems, totalAvailable = res.fetchedItems.size, errorMessage = res.errorMessage)
             }
+            fbRes.errorMessage?.takeIf { it.isNotBlank() }?.let { errors.add("$fbType: $it") }
+        }
+
+        UnifiedImportResult(
+            items = emptyList(),
+            totalAvailable = 0,
+            errorMessage = errors.joinToString(" | ").ifBlank { primaryResult.errorMessage }
+        )
+    }
+
+    private suspend fun runSingleAdapter(
+        adapterType: String,
+        source: SourceEntity,
+        jobId: String,
+        query: UnifiedImportQuery
+    ): UnifiedImportResult = when (adapterType) {
+        JikanSourceClient.ADAPTER_TYPE -> jikanClient.search(source, jobId, query)
+        AniListSourceClient.ADAPTER_TYPE -> aniListClient.search(source, jobId, query)
+        else -> {
+            val res = fetchMangaDexPending(
+                source = source,
+                jobId = jobId,
+                query = query.query,
+                originalLanguages = query.origin.mdxLanguages,
+                tagIds = query.tagIds,
+                statuses = query.statuses,
+                sort = query.sort,
+                limit = query.limit,
+                offset = query.offset,
+                arabicOnly = query.arabicOnly
+            )
+            UnifiedImportResult(
+                items = res.fetchedItems,
+                totalAvailable = res.fetchedItems.size,
+                errorMessage = res.errorMessage
+            )
         }
     }
 
@@ -162,7 +211,7 @@ class SourceImporterEngine(
         sort: String = "followedCount",
         limit: Int = 20,
         offset: Int = 0,
-        arabicOnly: Boolean = false
+        arabicOnly: Boolean = true
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         val result = mangaDexClient.searchManga(
             query = query,

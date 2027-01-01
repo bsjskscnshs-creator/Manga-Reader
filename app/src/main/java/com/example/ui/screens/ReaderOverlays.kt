@@ -48,15 +48,18 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -81,24 +84,29 @@ internal fun ReaderBottomPagePill(
     totalPages: Int,
     modifier: Modifier = Modifier
 ) {
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val safePage = currentPage.coerceIn(1, safeTotal)
     Surface(
         shape = RoundedCornerShape(50),
-        color = Color.Black.copy(alpha = 0.42f),
-        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+        color = Color.Black.copy(alpha = 0.48f),
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
         modifier = modifier
             .navigationBarsPadding()
             .padding(bottom = 12.dp)
             .testTag("reader_page_pill")
     ) {
-        Text(
-            text = "$currentPage / $totalPages",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = Color.White.copy(alpha = 0.85f),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(
+                text = "$safePage / $safeTotal",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = Color.White.copy(alpha = 0.88f),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
     }
 }
 
@@ -340,7 +348,7 @@ internal fun ReaderBottomOverlayBar(
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
 
-                // Slider
+                // Slider — guard valueRange cleanly & snap integer steps
                 Slider(
                     value = safePage.toFloat(),
                     onValueChange = { next ->
@@ -349,6 +357,7 @@ internal fun ReaderBottomOverlayBar(
                     },
                     enabled = safeTotal > 1,
                     valueRange = 1f..safeTotal.coerceAtLeast(2).toFloat(),
+                    steps = if (safeTotal > 2) (safeTotal - 2).coerceAtMost(200) else 0,
                     colors = SliderDefaults.colors(
                         thumbColor = ElectricViolet,
                         activeTrackColor = ElectricViolet,

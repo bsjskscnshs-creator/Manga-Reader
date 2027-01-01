@@ -986,11 +986,16 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 val langNote = if (report.fallbackAddedCount > 0 || report.arabicAddedCount > 0) {
                     " (${report.arabicAddedCount} عربي + ${report.fallbackAddedCount} إنجليزي)"
                 } else ""
+                val gapNote = if (report.missingRanges.isNotEmpty()) {
+                    " · فجوات متبقية: ${report.missingRanges.take(4).joinToString("، ")}"
+                } else ""
                 val warnNote = if (!report.partialWarning.isNullOrBlank()) " · تنبيه: ${report.partialWarning}" else ""
                 _uiMessage.value = if (report.addedCount > 0) {
-                    "✓ اكتمل إكمال الفصول الناقصة: +${report.addedCount} فصل$langNote$rangeNote (${report.skippedDuplicates} مكرر)$warnNote"
+                    "✓ اكتمل إكمال الفصول الناقصة: +${report.addedCount} فصل$langNote$rangeNote (${report.skippedDuplicates} مكرر)$gapNote$warnNote"
+                } else if (report.missingRanges.isNotEmpty()) {
+                    "تم الفحص الكامل$rangeNote · ما زالت توجد فجوات غير متاحة بالمصدر: ${report.missingRanges.take(4).joinToString("، ")}$warnNote"
                 } else {
-                    "✓ الفصول مكتملة ولا توجد فصول ناقصة حالياً$rangeNote (${report.skippedDuplicates} محفوظ)$warnNote"
+                    "✓ الفصول مكتملة من البداية للنهاية$rangeNote (${report.skippedDuplicates} محفوظ)$warnNote"
                 }
             }.onFailure { err ->
                 _uiMessage.value = "✗ ${err.message ?: "فشل إكمال الفصول الناقصة"}"
