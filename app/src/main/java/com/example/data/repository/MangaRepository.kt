@@ -1,4 +1,4 @@
-package com.example.data.repository
+herepackage com.example.data.repository
 
 import android.content.Context
 import android.net.Uri
@@ -150,10 +150,10 @@ class MangaRepository(
     fun observeManga(id: String): Flow<MangaEntity?> = mangaDao.observeMangaById(id)
     fun observeChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeApprovedForManga(mangaId)
     fun observeAllChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeAllForManga(mangaId)
-    fun observeChapterCountsByManga(): Flow<Map<String, Int>> =
-    chapterDao.observeApprovedChapterCountsByManga().map { list ->
-        list.associate { it.mangaId to it.count }
-    }
+    fun observeChapterCountsByManga(): Flow> =
+        chapterDao.observeApprovedChapterCountsByManga().map { list ->
+            list.associate { it.mangaId to it.count }
+        }
 
     fun observeReadChapterIds(userId: String): Flow<Set<String>> = preferences.observeReadChapterIds(userId)
     suspend fun markChapterRead(userId: String, chapterId: String) {
@@ -1593,7 +1593,7 @@ class MangaRepository(
     suspend fun addMangaDexPreset(): SourceEntity {
         val preset = SourceEntity(
             id = SourceImporterEngine.MANGADEX_SOURCE_ID,
-            name = "MangaDex (Arabic Priority)",
+            name = "MangaDex (Arabic + English Fallback)",
             baseUrl = SourceImporterEngine.MANGADEX_BASE_URL,
             adapterType = "mangadex",
             apiEndpoint = SourceImporterEngine.MANGADEX_SEARCH_URL,
@@ -1661,7 +1661,7 @@ class MangaRepository(
         limit: Int = 20,
         offset: Int = 0,
         publishImmediately: Boolean = false,
-        arabicOnly: Boolean = true
+        arabicOnly: Boolean = false
     ): ImportJobEntity {
         val source = ensurePresetSource(adapterType)
         val jobId = UUID.randomUUID().toString()
@@ -1761,7 +1761,7 @@ class MangaRepository(
         limit: Int = 20,
         offset: Int = 0,
         publishImmediately: Boolean = false,
-        arabicOnly: Boolean = true
+        arabicOnly: Boolean = false
     ): ImportJobEntity = bulkImportFromSource(
         adapterType = "mangadex",
         query = query,
@@ -1777,9 +1777,9 @@ class MangaRepository(
 
     suspend fun syncChaptersForMangaDetailed(
         manga: MangaEntity,
-        arabicOnly: Boolean = true,
-        allowEnglishFallback: Boolean = false,
-        backfillMissing: Boolean = false
+        arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = true,
+        backfillMissing: Boolean = true
     ): Result<ChapterSyncReport> = withContext(Dispatchers.IO) {
         val externalId = manga.externalId?.trim().orEmpty()
         val rawSourceId = manga.sourceId?.trim().orEmpty()
@@ -1921,9 +1921,9 @@ class MangaRepository(
 
     suspend fun syncChaptersForManga(
         manga: MangaEntity,
-        arabicOnly: Boolean = true,
-        allowEnglishFallback: Boolean = false,
-        backfillMissing: Boolean = false
+        arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = true,
+        backfillMissing: Boolean = true
     ): Result<Int> = syncChaptersForMangaDetailed(
         manga = manga,
         arabicOnly = arabicOnly,
@@ -1932,9 +1932,9 @@ class MangaRepository(
     ).map { it.addedCount }
 
     suspend fun syncNewChaptersForAllManga(
-        arabicOnly: Boolean = true,
-        allowEnglishFallback: Boolean = false,
-        backfillMissing: Boolean = false,
+        arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = true,
+        backfillMissing: Boolean = true,
         onProgress: ((current: Int, total: Int, mangaTitle: String) -> Unit)? = null
     ): BulkChapterSyncReport = withContext(Dispatchers.IO) {
         val candidates = allManga.first().filter { m ->
@@ -2222,7 +2222,7 @@ class MangaRepository(
 
     suspend fun updatePending(item: PendingContentEntity) = adminDao.upsertPending(item)
 
-    suspend fun approvePending(item: PendingContentEntity, arabicOnly: Boolean = true): Result<MangaEntity> {
+    suspend fun approvePending(item: PendingContentEntity, arabicOnly: Boolean = false): Result<MangaEntity> {
         val existingByExt = item.sourceId?.let { srcId ->
             mangaDao.findBySourceExternal(srcId, item.externalId)
         }
@@ -2258,8 +2258,8 @@ class MangaRepository(
                 syncChaptersForManga(
                     manga = manga,
                     arabicOnly = arabicOnly,
-                    allowEnglishFallback = false,
-                    backfillMissing = false
+                    allowEnglishFallback = !arabicOnly,
+                    backfillMissing = !arabicOnly
                 )
             }
         } else if (pageUrls.isNotEmpty() || item.bodyText.isNotBlank()) {
