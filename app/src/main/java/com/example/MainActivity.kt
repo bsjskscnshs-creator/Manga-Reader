@@ -418,7 +418,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 pendingItems = pendingItems,
                                 importJobs = importJobs,
                                 reports = reports,
-                                totalChapters = totalChapters,
+                                totalChapters = chapterCounts.values.sum(),
                                 profilesCount = profilesCount,
                                 pendingCount = pendingCount,
                                 openReportsCount = openReportsCount,
