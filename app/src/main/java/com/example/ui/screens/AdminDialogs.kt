@@ -399,8 +399,10 @@ fun AddCategoryDialog(
 @Composable
 fun MangaDexBulkImportDialog(
     availableTags: List<MangaDexTag>,
+    initialSourceAdapter: String = "mangadex",
     onDismiss: () -> Unit,
     onImport: (
+        adapterType: String,
         query: String,
         originalLanguages: List<String>,
         tagIds: List<String>,
@@ -413,6 +415,7 @@ fun MangaDexBulkImportDialog(
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    var selectedAdapter by remember(initialSourceAdapter) { mutableStateOf(initialSourceAdapter) }
     var query by remember { mutableStateOf("") }
     var selectedOrigin by remember { mutableStateOf<String?>(null) } // null | ja | ko | zh
     var selectedStatus by remember { mutableStateOf<String?>(null) }
@@ -423,6 +426,7 @@ fun MangaDexBulkImportDialog(
     var publishImmediately by remember { mutableStateOf(true) }
     var arabicOnly by remember { mutableStateOf(true) }
 
+    val isMetadataOnly = selectedAdapter == "jikan" || selectedAdapter == "anilist"
     val genreTags = remember(availableTags) {
         availableTags.filter { it.group == "genre" }.take(24)
     }
@@ -430,13 +434,37 @@ fun MangaDexBulkImportDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ElevatedObsidian,
-        title = { Text(strings.bulkImportMangaDex) },
+        title = { Text(strings.bulkImportUnified) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(strings.mangadexAttribution, style = MaterialTheme.typography.labelSmall, color = AuroraCyan)
+                // 3-Source Switcher
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val sourceOptions = listOf(
+                        "mangadex" to "MangaDex",
+                        "jikan" to "Jikan (MAL)",
+                        "anilist" to "AniList"
+                    )
+                    items(sourceOptions) { (code, label) ->
+                        FilterChip(
+                            selected = selectedAdapter == code,
+                            onClick = { selectedAdapter = code },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("bulk_source_$code")
+                        )
+                    }
+                }
+                Text(
+                    text = if (isMetadataOnly) {
+                        "${strings.sourceCapabilityMetadata} — ${strings.sourceMetadataWarning}"
+                    } else {
+                        "${strings.sourceCapabilityChapters} — ${strings.mangadexAttribution}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMetadataOnly) com.example.ui.theme.StatusAmber else AuroraCyan
+                )
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -488,7 +516,7 @@ fun MangaDexBulkImportDialog(
                         )
                     }
                 }
-                if (genreTags.isNotEmpty()) {
+                if (selectedAdapter == "mangadex" && genreTags.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(genreTags, key = { it.id }) { tag ->
                             val isSel = tag.id in selectedTagIds
@@ -518,13 +546,15 @@ fun MangaDexBulkImportDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = arabicOnly,
-                        onCheckedChange = { arabicOnly = it },
-                        modifier = Modifier.testTag("mdx_arabic_only_checkbox")
-                    )
-                    Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
+                if (selectedAdapter == "mangadex") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = arabicOnly,
+                            onCheckedChange = { arabicOnly = it },
+                            modifier = Modifier.testTag("mdx_arabic_only_checkbox")
+                        )
+                        Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
@@ -542,18 +572,20 @@ fun MangaDexBulkImportDialog(
                         else -> listOf(selectedOrigin!!)
                     }
                     val sts = if (selectedStatus != null) listOf(selectedStatus!!) else emptyList()
-                    val limit = (batchSizeStr.toIntOrNull() ?: 20).coerceIn(1, 50)
+                    val maxBatch = if (selectedAdapter == "jikan") 25 else 50
+                    val limit = (batchSizeStr.toIntOrNull() ?: 20).coerceIn(1, maxBatch)
                     val offset = (offsetStr.toIntOrNull() ?: 0).coerceAtLeast(0)
                     onImport(
+                        selectedAdapter,
                         query.trim(),
                         langs,
-                        selectedTagIds.toList(),
+                        if (selectedAdapter == "mangadex") selectedTagIds.toList() else emptyList(),
                         sts,
                         selectedSort,
                         limit,
                         offset,
                         publishImmediately,
-                        arabicOnly
+                        if (selectedAdapter == "mangadex") arabicOnly else false
                     )
                 },
                 modifier = Modifier.testTag("mdx_confirm_import_btn")

@@ -182,6 +182,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val latestChapters by viewModel.latestChapters.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
+    val catalogHasMore by viewModel.catalogHasMore.collectAsStateWithLifecycle()
+    val isLoadingCatalogPage by viewModel.isLoadingCatalogPage.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val history by viewModel.readingHistory.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
@@ -352,6 +354,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 filter = libraryFilter,
                                 isRefreshing = isRefreshing,
                                 isDeveloperAuthorized = isDeveloperAuthorized,
+                                catalogHasMore = catalogHasMore,
+                                isLoadingCatalogPage = isLoadingCatalogPage,
                                 onPullToRefresh = { viewModel.pullToRefreshSync(strings.syncingComplete) },
                                 onQueryChange = viewModel::updateSearchQuery,
                                 onCategorySelect = viewModel::selectCategoryFilter,

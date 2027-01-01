@@ -74,7 +74,9 @@ fun LibraryScreen(
     onLoadMore: () -> Unit,
     onOpenManga: (String) -> Unit,
     onOpenAdminSources: () -> Unit,
-    chapterCounts: Map<String, Int> = emptyMap()
+    chapterCounts: Map<String, Int> = emptyMap(),
+    catalogHasMore: Boolean = false,
+    isLoadingCatalogPage: Boolean = false
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -316,7 +318,7 @@ fun LibraryScreen(
                         onClick = { onOpenManga(manga.id) }
                     )
                 }
-                if (filtered.size > paged.size) {
+                if (filtered.size > paged.size || catalogHasMore) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Row(
                             modifier = Modifier
@@ -326,10 +328,11 @@ fun LibraryScreen(
                         ) {
                             OutlinedButton(
                                 onClick = onLoadMore,
+                                enabled = !isLoadingCatalogPage,
                                 border = BorderStroke(1.dp, ElectricViolet),
                                 modifier = Modifier.testTag("library_load_more")
                             ) {
-                                Text(strings.loadMore)
+                                Text(if (isLoadingCatalogPage) strings.loadingMore else strings.loadMore)
                             }
                         }
                     }

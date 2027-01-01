@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SwapVert
@@ -135,20 +136,19 @@ fun MangaDetailScreen(
     val displayedChapters = remember(displayedChaptersAsc, chapterSortAsc) {
         if (chapterSortAsc) displayedChaptersAsc else displayedChaptersAsc.reversed()
     }
+    val gapSummary = remember(chapters) { ChapterOrdering.analyzeGaps(chapters) }
 
     LaunchedEffect(mangaId) {
         viewModel.recordView(mangaId)
+        viewModel.refreshChaptersFromSupabase(mangaId)
     }
 
     val currentManga = manga ?: return
     val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" || currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
     val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
-
-    LaunchedEffect(currentManga.id, chapters.size) {
-        if (isMangaDexWork && chapters.isEmpty() && !currentManga.externalId.isNullOrBlank()) {
-            viewModel.syncChaptersForManga(currentManga, arabicOnly = globalArabicOnly, silentIfNone = true)
-        }
-    }
+    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle()
+    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle()
+    val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
     val similar = remember(allManga, currentManga) {
         val cats = currentManga.categoriesCsv.lowercase().split(",").map { it.trim() }.filter { it.isNotBlank() }
         allManga.filter { it.id != currentManga.id }.sortedByDescending { other ->
@@ -453,7 +453,7 @@ fun MangaDetailScreen(
                         title = "${strings.chapters} (${displayedChapters.size})",
                         modifier = Modifier.weight(1f)
                     )
-                    if (isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                    if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
                         OutlinedButton(
                             onClick = { viewModel.syncChaptersForManga(currentManga, arabicOnly = chapterArabicOnly) },
                             enabled = !isSyncingChapters,
@@ -475,6 +475,31 @@ fun MangaDetailScreen(
                                 color = AuroraCyan
                             )
                         }
+                    }
+                }
+                if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { viewModel.backfillChaptersForManga(currentManga) },
+                        enabled = !isSyncingChapters,
+                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_backfill_chapters_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.PlaylistAddCheck,
+                            contentDescription = null,
+                            tint = ElectricViolet,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.backfillChapters,
+                            color = ElectricViolet,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 Row(
@@ -540,13 +565,34 @@ fun MangaDetailScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = StatusAmber
                             )
-                            if (chapters.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = { chapterArabicOnly = false },
-                                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
-                                    modifier = Modifier.testTag("show_all_languages_btn")
-                                ) {
-                                    Text(strings.showAllLanguages, color = StatusAmber)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (chapters.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = { chapterArabicOnly = false },
+                                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
+                                        modifier = Modifier.testTag("show_all_languages_btn")
+                                    ) {
+                                        Text(strings.showAvailableVersion, color = StatusAmber)
+                                    }
+                                }
+                                if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            chapterArabicOnly = false
+                                            viewModel.syncChaptersForManga(
+                                                currentManga,
+                                                arabicOnly = true,
+                                                allowEnglishFallback = true
+                                            )
+                                        },
+                                        border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
+                                        modifier = Modifier.testTag("fetch_english_fallback_btn")
+                                    ) {
+                                        Text(strings.fetchEnglishFallback, color = AuroraCyan)
+                                    }
                                 }
                             }
                         }
@@ -574,6 +620,52 @@ fun MangaDetailScreen(
                 }
             }
         } else {
+            if (chapterArabicOnly && gapSummary.missingArabicCount > 0) {
+                item {
+                    val startArNote = gapSummary.firstArabicChapter?.let { firstAr ->
+                        if (firstAr > 1.0 && gapSummary.minChapter < firstAr) {
+                            " (${ChapterOrdering.formatNumber(gapSummary.minChapter)} → ${ChapterOrdering.formatNumber(firstAr)})"
+                        } else ""
+                    }.orEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StatusAmber.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("partial_arabic_gap_notice")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "${strings.missingArabicGapNotice}$startArNote · +${gapSummary.missingArabicCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusAmber,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { chapterArabicOnly = false },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("show_available_version_btn")
+                            ) {
+                                Text(
+                                    text = strings.showAvailableVersion,
+                                    color = AuroraCyan,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             items(displayedChapters, key = { it.id }) { ch ->
                 val isLastRead = history?.chapterId == ch.id
                 val isRead = ch.id in readChapterIds
@@ -643,6 +735,33 @@ fun MangaDetailScreen(
                             contentDescription = if (isRead) strings.chapterReadBadge else null,
                             tint = if (isRead && !isLastRead) StatusEmerald else ElectricViolet
                         )
+                    }
+                }
+            }
+            if (chaptersHasMore) {
+                item(key = "load_more_chapters_btn") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.loadMoreChaptersFromSupabase(currentManga.id, chapters.size) },
+                            enabled = !isLoadingMoreChapters,
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("detail_load_more_chapters")
+                        ) {
+                            if (isLoadingMoreChapters) {
+                                CircularProgressIndicator(
+                                    color = AuroraCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(strings.loadMore, color = AuroraCyan)
+                        }
                     }
                 }
             }

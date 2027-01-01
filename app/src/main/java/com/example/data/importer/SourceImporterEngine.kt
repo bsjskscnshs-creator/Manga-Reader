@@ -27,7 +27,9 @@ data class ImportFetchResult(
  * Never scrapes protected sites or fabricates mock entries.
  */
 class SourceImporterEngine(
-    val mangaDexClient: MangaDexClient = MangaDexClient()
+    val mangaDexClient: MangaDexClient = MangaDexClient(),
+    val jikanClient: JikanSourceClient = JikanSourceClient(),
+    val aniListClient: AniListSourceClient = AniListSourceClient()
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -35,7 +37,22 @@ class SourceImporterEngine(
         .followRedirects(false) // prevent redirect SSRF bypasses
         .build()
 
+    fun capabilityOf(adapterType: String): SourceCapability = when (adapterType.trim().lowercase()) {
+        "jikan", "anilist", "gutendex" -> SourceCapability.METADATA_ONLY
+        else -> SourceCapability.CHAPTERS_AND_PAGES
+    }
+
     suspend fun testSource(source: SourceEntity): PingResult = withContext(Dispatchers.IO) {
+        if (source.adapterType.equals(AniListSourceClient.ADAPTER_TYPE, ignoreCase = true)) {
+            return@withContext aniListClient.ping().fold(
+                onSuccess = { latency ->
+                    PingResult(ok = true, httpCode = 200, latencyMs = latency, message = "OK 200 · ${latency}ms · GraphQL")
+                },
+                onFailure = { err ->
+                    PingResult(ok = false, httpCode = 0, latencyMs = 0, message = err.message ?: "AniList ping failed")
+                }
+            )
+        }
         val targetUrl = source.apiEndpoint.ifBlank { source.baseUrl }.trim()
         if (!UrlSecurityValidator.isResolvedHostSafe(targetUrl)) {
             return@withContext PingResult(
@@ -95,9 +112,43 @@ class SourceImporterEngine(
         }
         return@withContext when (source.adapterType) {
             "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit)
+            JikanSourceClient.ADAPTER_TYPE -> {
+                val res = jikanClient.search(source, jobId, UnifiedImportQuery(limit = limit))
+                ImportFetchResult(res.items, res.errorMessage)
+            }
+            AniListSourceClient.ADAPTER_TYPE -> {
+                val res = aniListClient.search(source, jobId, UnifiedImportQuery(limit = limit))
+                ImportFetchResult(res.items, res.errorMessage)
+            }
             "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
             "gutendex" -> fetchGutendexNovels(source, jobId, limit)
             else -> fetchCustomJsonFeed(source, jobId, limit)
+        }
+    }
+
+    suspend fun bulkImportUnified(
+        source: SourceEntity,
+        jobId: String,
+        query: UnifiedImportQuery
+    ): UnifiedImportResult = withContext(Dispatchers.IO) {
+        when (source.adapterType.trim().lowercase()) {
+            JikanSourceClient.ADAPTER_TYPE -> jikanClient.search(source, jobId, query)
+            AniListSourceClient.ADAPTER_TYPE -> aniListClient.search(source, jobId, query)
+            else -> {
+                val res = fetchMangaDexPending(
+                    source = source,
+                    jobId = jobId,
+                    query = query.query,
+                    originalLanguages = query.origin.mdxLanguages,
+                    tagIds = query.tagIds,
+                    statuses = query.statuses,
+                    sort = query.sort,
+                    limit = query.limit,
+                    offset = query.offset,
+                    arabicOnly = query.arabicOnly
+                )
+                UnifiedImportResult(items = res.fetchedItems, totalAvailable = res.fetchedItems.size, errorMessage = res.errorMessage)
+            }
         }
     }
 

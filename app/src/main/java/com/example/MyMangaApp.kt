@@ -42,19 +42,50 @@ class MyMangaApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val imageHttpClient = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(18, java.util.concurrent.TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(12, 5, java.util.concurrent.TimeUnit.MINUTES))
+            .dispatcher(
+                okhttp3.Dispatcher().apply {
+                    maxRequests = 32
+                    maxRequestsPerHost = 6
+                }
+            )
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val response = chain.proceed(request)
+                // Never retry 404/410/403 (prevents retry storms on missing/blocked pages)
+                if (response.code == 429 || response.code in 502..504) {
+                    val retryAfterSec = response.header("Retry-After")?.toLongOrNull() ?: 1L
+                    val waitMs = (retryAfterSec * 1000L).coerceIn(300L, 2000L)
+                    response.close()
+                    try {
+                        Thread.sleep(waitMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                    chain.proceed(request)
+                } else {
+                    response
+                }
+            }
+            .build()
+
         return ImageLoader.Builder(this)
+            .okHttpClient(imageHttpClient)
             .allowHardware(false) // avoids hardware bitmap canvas crashes on certain GPUs/emulators
-            .crossfade(true)
-            .respectCacheHeaders(false)
+            .crossfade(180)
+            .respectCacheHeaders(false) // aggressive disk caching for manga pages & covers
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_image_cache"))
-                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .maxSizeBytes(256L * 1024L * 1024L)
                     .build()
             }
             .build()

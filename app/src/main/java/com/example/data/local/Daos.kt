@@ -26,6 +26,9 @@ interface MangaDao {
     @Query("SELECT * FROM manga WHERE id = :id LIMIT 1")
     suspend fun getMangaById(id: String): MangaEntity?
 
+    @Query("SELECT id FROM manga")
+    suspend fun getAllIds(): List<String>
+
     @Query("SELECT * FROM manga WHERE sourceId = :sourceId AND externalId = :externalId LIMIT 1")
     suspend fun findBySourceExternal(sourceId: String, externalId: String): MangaEntity?
 
@@ -49,6 +52,9 @@ interface MangaDao {
 
     @Query("DELETE FROM manga WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM manga WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 }
 
 @Dao
@@ -64,6 +70,9 @@ interface ChapterDao {
 
     @Query("SELECT * FROM chapters WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ChapterEntity?
+
+    @Query("SELECT * FROM chapters WHERE mangaId = :mangaId ORDER BY chapterNumber ASC")
+    suspend fun getAllForManga(mangaId: String): List<ChapterEntity>
 
     @Query("SELECT * FROM chapters WHERE sourceId = :sourceId AND externalId = :externalId LIMIT 1")
     suspend fun findBySourceExternal(sourceId: String, externalId: String): ChapterEntity?
@@ -94,6 +103,15 @@ interface ChapterDao {
 
     @Query("DELETE FROM chapters WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("SELECT id FROM chapters WHERE mangaId = :mangaId")
+    suspend fun getIdsForManga(mangaId: String): List<String>
+
+    @Query("DELETE FROM chapters WHERE mangaId = :mangaId")
+    suspend fun deleteAllForManga(mangaId: String)
+
+    @Query("DELETE FROM chapter_pages WHERE chapterId IN (SELECT id FROM chapters WHERE mangaId = :mangaId)")
+    suspend fun deletePagesForManga(mangaId: String)
 
     @Query("SELECT * FROM chapter_pages WHERE chapterId = :chapterId ORDER BY pageNumber ASC")
     fun observePages(chapterId: String): Flow<List<ChapterPageEntity>>

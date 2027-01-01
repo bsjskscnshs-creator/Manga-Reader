@@ -750,6 +750,43 @@ class SupabaseClient(
         }
     }
 
+    suspend fun upsertRows(
+        table: String,
+        payloads: JSONArray,
+        bearerToken: String?,
+        onConflict: String? = null
+    ): Result<JSONArray> = withContext(Dispatchers.IO) {
+        if (!hasValidKey()) {
+            return@withContext Result.failure(IllegalStateException("SUPABASE_ANON_KEY غير مضاف بعد"))
+        }
+        if (payloads.length() == 0) {
+            return@withContext Result.success(JSONArray())
+        }
+        try {
+            val builder = "${baseUrl()}/rest/v1/$table".toHttpUrlOrNull()?.newBuilder()
+                ?: return@withContext Result.failure(IllegalArgumentException("Invalid table URL"))
+            if (!onConflict.isNullOrBlank()) {
+                builder.addQueryParameter("on_conflict", onConflict)
+            }
+            val req = baseHeaders(
+                Request.Builder()
+                    .url(builder.build())
+                    .post(payloads.toString().toRequestBody(jsonMedia))
+                    .header("Prefer", "resolution=merge-duplicates,return=minimal"),
+                bearerToken
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@withContext Result.failure(buildHttpFailure(resp.code, body))
+                Result.success(
+                    runCatching { JSONArray(body.ifBlank { "[]" }) }.getOrDefault(JSONArray())
+                )
+            }
+        } catch (t: Throwable) {
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
+        }
+    }
+
     suspend fun deleteRow(
         table: String,
         filters: Map<String, String>,

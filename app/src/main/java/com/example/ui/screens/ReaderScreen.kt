@@ -74,11 +74,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -196,6 +202,7 @@ fun ReaderScreen(
     var activePage by remember(chapterId, initialPage) { mutableIntStateOf(initialPage.coerceAtLeast(1)) }
     var activeTotalPages by remember(chapterId) { mutableIntStateOf(1) }
     var anchorScrollRestored by remember(chapterId) { mutableStateOf(false) }
+    val prefetchedUrls = remember(mangaId) { java.util.Collections.synchronizedSet(mutableSetOf<String>()) }
 
     // Controls start hidden for immersive fullscreen reading; center tap toggles them
     var showChrome by remember { mutableStateOf(false) }
@@ -479,15 +486,15 @@ fun ReaderScreen(
             }
             else -> Unit
         }
-        // Silently append next chapter as user nears the end of current loaded stream
-        if (total > 0 && lastVisibleIdx >= total - 4) {
+        // Silently append next chapter only when reaching the last 2 items (prevents eager multi-chapter fetches)
+        if (total > 0 && lastVisibleIdx >= total - 2) {
             appendNextChapterIfAvailable()
         }
-        // Silently prefetch upcoming 4 images into Coil cache
-        val prefetchRange = (lastVisibleIdx + 1)..(lastVisibleIdx + 4)
+        // Strictly adjacent prefetch: next 2 pages ONLY, deduplicated so scrolling never re-enqueues
+        val prefetchRange = (lastVisibleIdx + 1)..(lastVisibleIdx + 2)
         for (idx in prefetchRange) {
             val item = feedItems.getOrNull(idx)
-            if (item is ReaderFeedItem.PageItem) {
+            if (item is ReaderFeedItem.PageItem && prefetchedUrls.add(item.page.imageUrl)) {
                 context.imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(item.page.imageUrl)
@@ -580,27 +587,19 @@ fun ReaderScreen(
                                     }
                                 }
                                 is ReaderFeedItem.ErrorItem -> {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(ObsidianBlack)
-                                            .padding(horizontal = 24.dp, vertical = 48.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Text(
-                                            text = item.message,
-                                            color = StatusAmber,
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Button(
-                                            onClick = { loadSegmentPages(item.chapter, forceRefresh = true) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                                            modifier = Modifier.testTag("reader_retry_pages_btn")
-                                        ) {
-                                            Text(strings.retry)
+                                    val uriHandler = LocalUriHandler.current
+                                    ReaderDiagnosticErrorCard(
+                                        title = strings.diagnosticErrorTitle,
+                                        message = item.message,
+                                        chapterLabel = "${strings.chapters} ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}",
+                                        retryLabel = strings.retry,
+                                        externalUrl = item.chapter.externalUrl,
+                                        externalLabel = strings.openExternalChapter,
+                                        onRetry = { loadSegmentPages(item.chapter, forceRefresh = true) },
+                                        onOpenExternal = { url ->
+                                            runCatching { uriHandler.openUri(url) }
                                         }
-                                    }
+                                    )
                                 }
                                 is ReaderFeedItem.ChapterDividerItem -> {
                                     ChapterTransitionDivider(
@@ -676,21 +675,20 @@ fun ReaderScreen(
                             }
                         }
                         pagedPages.isEmpty() -> {
+                            val uriHandler = LocalUriHandler.current
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.padding(horizontal = 24.dp)
-                                ) {
-                                    Text(anchorErr ?: strings.noPagesAvailable, color = StatusAmber)
-                                    Button(
-                                        onClick = { anchorChapter?.let { loadSegmentPages(it, forceRefresh = true) } },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                                        modifier = Modifier.testTag("reader_retry_pages_btn")
-                                    ) {
-                                        Text(strings.retry)
+                                ReaderDiagnosticErrorCard(
+                                    title = strings.diagnosticErrorTitle,
+                                    message = anchorErr ?: strings.noPagesAvailable,
+                                    chapterLabel = anchorChapter?.let { "${strings.chapters} ${ChapterOrdering.formatNumber(it.chapterNumber)}" }.orEmpty(),
+                                    retryLabel = strings.retry,
+                                    externalUrl = anchorChapter?.externalUrl.orEmpty(),
+                                    externalLabel = strings.openExternalChapter,
+                                    onRetry = { anchorChapter?.let { loadSegmentPages(it, forceRefresh = true) } },
+                                    onOpenExternal = { url ->
+                                        runCatching { uriHandler.openUri(url) }
                                     }
-                                }
+                                )
                             }
                         }
                         else -> {
@@ -705,21 +703,21 @@ fun ReaderScreen(
                                     activePage = pagerState.currentPage + 1
                                     activeTotalPages = pagedPages.size
                                     viewModel.markChapterRead(chapterId)
-                                    // Prefetch next 2 pages in Coil
-                                    for (offset in 1..2) {
-                                        val nextP = pagedPages.getOrNull(pagerState.currentPage + offset)
-                                        if (nextP != null) {
+                                    // Strictly adjacent page prefetch (+/- 1 page only), deduplicated
+                                    for (offset in listOf(1, -1)) {
+                                        val adj = pagedPages.getOrNull(pagerState.currentPage + offset)
+                                        if (adj != null && prefetchedUrls.add(adj.imageUrl)) {
                                             context.imageLoader.enqueue(
                                                 ImageRequest.Builder(context)
-                                                    .data(nextP.imageUrl)
+                                                    .data(adj.imageUrl)
                                                     .memoryCachePolicy(CachePolicy.ENABLED)
                                                     .diskCachePolicy(CachePolicy.ENABLED)
                                                     .build()
                                             )
                                         }
                                     }
-                                    // Prefetch next chapter pages when nearing end of chapter
-                                    if (pagerState.currentPage >= pagedPages.lastIndex - 1 && nextChapter != null) {
+                                    // Prefetch next chapter metadata only on the very last page
+                                    if (pagerState.currentPage == pagedPages.lastIndex && nextChapter != null) {
                                         viewModel.prefetchChapterPages(nextChapter.id)
                                     }
                                 }
@@ -1142,6 +1140,93 @@ private fun ChapterTransitionDivider(
 }
 
 @Composable
+private fun ReaderDiagnosticErrorCard(
+    title: String,
+    message: String,
+    chapterLabel: String,
+    retryLabel: String,
+    externalUrl: String,
+    externalLabel: String,
+    onRetry: () -> Unit,
+    onOpenExternal: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ObsidianBlack)
+            .padding(horizontal = 20.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = ElevatedObsidian,
+            border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = title,
+                    tint = StatusAmber,
+                    modifier = Modifier.size(34.dp)
+                )
+                if (chapterLabel.isNotBlank()) {
+                    Text(
+                        text = chapterLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AuroraCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message,
+                    color = StatusAmber,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                        modifier = Modifier.testTag("reader_retry_pages_btn")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(retryLabel)
+                    }
+                    if (externalUrl.startsWith("https://")) {
+                        OutlinedButton(
+                            onClick = { onOpenExternal(externalUrl) },
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("reader_open_external_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(externalLabel, color = AuroraCyan)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ZoomableMangaPage(
     page: ChapterPageEntity,
     pageNumber: Int,
@@ -1207,7 +1292,14 @@ private fun ZoomableMangaPage(
                         .background(ElevatedObsidian.copy(alpha = 0.45f))
                 )
             },
-            error = {
+            error = { errorState ->
+                val rawErr = errorState.result.throwable.message.orEmpty()
+                val label = when {
+                    rawErr.contains("404") || rawErr.contains("410") -> "#$pageNumber · 404 (غير متوفرة)"
+                    rawErr.contains("429") -> "#$pageNumber · 429 (ضغط مؤقت)"
+                    rawErr.contains("403") -> "#$pageNumber · 403 (مرفوض)"
+                    else -> "#$pageNumber"
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1221,7 +1313,7 @@ private fun ZoomableMangaPage(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, tint = StatusAmber)
-                        Text("#$pageNumber", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             },

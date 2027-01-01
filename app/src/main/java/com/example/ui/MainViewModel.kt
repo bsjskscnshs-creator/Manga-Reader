@@ -58,7 +58,7 @@ data class LibraryFilter(
     val originCountry: String? = null, // null | JP | KR | CN
     val arabicOnly: Boolean = false,
     val sort: LibrarySort = LibrarySort.LATEST,
-    val pageLimit: Int = 20
+    val pageLimit: Int = 24
 )
 
 class MainViewModel(val repository: MangaRepository) : ViewModel() {
@@ -75,6 +75,15 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     val syncState: StateFlow<SyncState> = repository.syncState
 
     val authSettingsStatus: StateFlow<AuthSettingsStatus> = repository.authSettingsStatus
+
+    val catalogHasMore: StateFlow<Boolean> = repository.catalogHasMore
+    val isLoadingCatalogPage: StateFlow<Boolean> = repository.isLoadingCatalogPage
+
+    private val _chaptersHasMoreMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val chaptersHasMoreMap: StateFlow<Map<String, Boolean>> = _chaptersHasMoreMap.asStateFlow()
+
+    private val _isLoadingMoreChapters = MutableStateFlow(false)
+    val isLoadingMoreChapters: StateFlow<Boolean> = _isLoadingMoreChapters.asStateFlow()
 
     val approvedManga: StateFlow<List<MangaEntity>> = repository.approvedManga
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -165,6 +174,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     private val _isSyncingChapters = MutableStateFlow(false)
     val isSyncingChapters: StateFlow<Boolean> = _isSyncingChapters.asStateFlow()
+
+    private val _isBulkSyncingChapters = MutableStateFlow(false)
+    val isBulkSyncingChapters: StateFlow<Boolean> = _isBulkSyncingChapters.asStateFlow()
+
+    private val _bulkSyncProgress = MutableStateFlow<String?>(null)
+    val bulkSyncProgress: StateFlow<String?> = _bulkSyncProgress.asStateFlow()
 
     private var lastOAuthLaunchMs: Long = 0L
 
@@ -282,12 +297,20 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun pullToRefreshSync(doneMessage: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(syncExceptionHandler) {
             _isRefreshing.value = true
-            repository.checkSupabaseAndSync()
-            val queued = repository.syncEnabledSources(respectSchedule = false)
-            _isRefreshing.value = false
-            _uiMessage.value = if (queued > 0) "✓ $queued" else doneMessage
+            try {
+                // Every user reads exclusively from Supabase; never trigger external MangaDex sync for regular readers
+                repository.checkSupabaseAndSync()
+                val queued = if (session.value.isDeveloperAuthorized) {
+                    repository.syncEnabledSources(respectSchedule = true)
+                } else {
+                    0
+                }
+                _uiMessage.value = if (queued > 0) "✓ $queued" else doneMessage
+            } finally {
+                _isRefreshing.value = false
+            }
         }
     }
 
@@ -304,27 +327,27 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun updateSearchQuery(query: String) {
-        _libraryFilter.value = _libraryFilter.value.copy(query = query, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(query = query, pageLimit = 24)
     }
 
     fun selectCategoryFilter(slug: String?) {
-        _libraryFilter.value = _libraryFilter.value.copy(categorySlug = slug, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(categorySlug = slug, pageLimit = 24)
     }
 
     fun selectStatusFilter(status: String?) {
-        _libraryFilter.value = _libraryFilter.value.copy(status = status, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(status = status, pageLimit = 24)
     }
 
     fun selectContentTypeFilter(type: String?) {
-        _libraryFilter.value = _libraryFilter.value.copy(contentType = type, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(contentType = type, pageLimit = 24)
     }
 
     fun selectOriginCountryFilter(origin: String?) {
-        _libraryFilter.value = _libraryFilter.value.copy(originCountry = origin, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(originCountry = origin, pageLimit = 24)
     }
 
     fun selectArabicOnlyFilter(enabled: Boolean) {
-        _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = enabled, pageLimit = 20)
+        _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = enabled, pageLimit = 24)
         viewModelScope.launch { repository.preferences.setArabicOnlyFilter(enabled) }
     }
 
@@ -341,7 +364,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun loadMoreLibrary() {
-        _libraryFilter.value = _libraryFilter.value.copy(pageLimit = _libraryFilter.value.pageLimit + 20)
+        _libraryFilter.value = _libraryFilter.value.copy(pageLimit = _libraryFilter.value.pageLimit + 24)
+        viewModelScope.launch(syncExceptionHandler) {
+            repository.loadNextCatalogPage(limit = 24)
+        }
     }
 
     fun currentUserId(): String = session.value.userId.ifBlank { "local" }
@@ -702,7 +728,40 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun deleteManga(id: String) {
-        viewModelScope.launch { repository.deleteManga(id) }
+        if (!session.value.isDeveloperAuthorized) {
+            _uiMessage.value = "الحذف متاح للمشرفين فقط."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteManga(id)
+                .onSuccess {
+                    _uiMessage.value = "✓ تم حذف العمل وجميع الفصول والصفحات المرتبطة به."
+                }
+                .onFailure { err ->
+                    _uiMessage.value = "✗ فشل الحذف من Supabase: ${err.message.orEmpty()}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteMangaCascade(ids: List<String>, onFinished: () -> Unit = {}) {
+        if (!session.value.isDeveloperAuthorized) {
+            _uiMessage.value = "الحذف الجماعي متاح للمشرفين فقط."
+            return
+        }
+        if (ids.isEmpty() || _isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val report = repository.deleteMangaCascade(ids)
+            _isBusy.value = false
+            _uiMessage.value = when {
+                report.failedCount == 0 -> "✓ تم حذف ${report.deletedCount} عمل وجميع فصولها وصفحاتها نهائياً."
+                report.deletedCount > 0 -> "✓ حُذف ${report.deletedCount} · ✗ فشل ${report.failedCount}: ${report.errorMessage.orEmpty()}"
+                else -> "✗ تعذر الحذف من Supabase: ${report.errorMessage.orEmpty()}"
+            }
+            onFinished()
+        }
     }
 
     fun saveChapter(chapter: ChapterEntity, urlsText: String, imageUris: List<Uri>) {
@@ -760,11 +819,70 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
+    fun addJikanPreset() {
+        viewModelScope.launch {
+            val preset = repository.addJikanPreset()
+            _uiMessage.value = "✓ ${preset.name}"
+        }
+    }
+
+    fun addAniListPreset() {
+        viewModelScope.launch {
+            val preset = repository.addAniListPreset()
+            _uiMessage.value = "✓ ${preset.name}"
+        }
+    }
+
     fun loadMangaDexTags() {
         if (_mangaDexTags.value.isNotEmpty()) return
         viewModelScope.launch {
             repository.fetchMangaDexTags().onSuccess { tags ->
                 _mangaDexTags.value = tags
+            }
+        }
+    }
+
+    fun bulkImportFromSource(
+        adapterType: String,
+        query: String,
+        originalLanguages: List<String>,
+        tagIds: List<String>,
+        statuses: List<String>,
+        sort: String,
+        limit: Int,
+        offset: Int,
+        publishImmediately: Boolean,
+        arabicOnly: Boolean = false
+    ) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val job = repository.bulkImportFromSource(
+                adapterType = adapterType,
+                query = query,
+                originalLanguages = originalLanguages,
+                tagIds = tagIds,
+                statuses = statuses,
+                sort = sort,
+                limit = limit,
+                offset = offset,
+                publishImmediately = publishImmediately,
+                arabicOnly = arabicOnly
+            )
+            _isBusy.value = false
+            val sourceLabel = when (adapterType.lowercase()) {
+                "jikan" -> "Jikan (MAL)"
+                "anilist" -> "AniList"
+                else -> "MangaDex"
+            }
+            _uiMessage.value = when (job.status) {
+                "completed" -> if (publishImmediately) {
+                    "✓ $sourceLabel: ${job.itemsQueued} عمل · ${job.duplicatesSkipped} مكرر"
+                } else {
+                    "✓ $sourceLabel: ${job.itemsQueued} بانتظار الموافقة · ${job.duplicatesSkipped} مكرر"
+                }
+                "partial" -> "$sourceLabel: ${job.itemsQueued} · ${job.errorMessage.orEmpty()}"
+                else -> "✗ ${job.errorMessage ?: "$sourceLabel import failed"}"
             }
         }
     }
@@ -779,60 +897,171 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         offset: Int,
         publishImmediately: Boolean,
         arabicOnly: Boolean = false
-    ) {
-        if (_isBusy.value) return
-        viewModelScope.launch {
-            _isBusy.value = true
-            val job = repository.bulkImportFromMangaDex(
-                query = query,
-                originalLanguages = originalLanguages,
-                tagIds = tagIds,
-                statuses = statuses,
-                sort = sort,
-                limit = limit,
-                offset = offset,
-                publishImmediately = publishImmediately,
-                arabicOnly = arabicOnly
-            )
-            _isBusy.value = false
-            _uiMessage.value = when (job.status) {
-                "completed" -> if (publishImmediately) {
-                    "✓ MangaDex: ${job.itemsQueued} · ${job.duplicatesSkipped} skipped"
-                } else {
-                    "✓ ${job.itemsQueued} pending · ${job.duplicatesSkipped} skipped"
-                }
-                "partial" -> "${job.itemsQueued} imported · ${job.errorMessage.orEmpty()}"
-                else -> "✗ ${job.errorMessage ?: "MangaDex import failed"}"
+    ) = bulkImportFromSource(
+        adapterType = "mangadex",
+        query = query,
+        originalLanguages = originalLanguages,
+        tagIds = tagIds,
+        statuses = statuses,
+        sort = sort,
+        limit = limit,
+        offset = offset,
+        publishImmediately = publishImmediately,
+        arabicOnly = arabicOnly
+    )
+
+    fun refreshChaptersFromSupabase(mangaId: String) {
+        if (mangaId.isBlank()) return
+        viewModelScope.launch(syncExceptionHandler) {
+            repository.fetchChaptersPageFromSupabase(
+                mangaId = mangaId,
+                offset = 0,
+                limit = MangaRepository.CHAPTERS_PAGE_SIZE,
+                ascending = true
+            ).onSuccess { (_, hasMore) ->
+                _chaptersHasMoreMap.value = _chaptersHasMoreMap.value + (mangaId to hasMore)
             }
+        }
+    }
+
+    fun loadMoreChaptersFromSupabase(mangaId: String, currentLoadedCount: Int) {
+        if (mangaId.isBlank() || _isLoadingMoreChapters.value) return
+        viewModelScope.launch(syncExceptionHandler) {
+            _isLoadingMoreChapters.value = true
+            try {
+                repository.fetchChaptersPageFromSupabase(
+                    mangaId = mangaId,
+                    offset = currentLoadedCount,
+                    limit = MangaRepository.CHAPTERS_PAGE_SIZE,
+                    ascending = true
+                ).onSuccess { (_, hasMore) ->
+                    _chaptersHasMoreMap.value = _chaptersHasMoreMap.value + (mangaId to hasMore)
+                }
+            } finally {
+                _isLoadingMoreChapters.value = false
+            }
+        }
+    }
+
+    fun backfillChaptersForManga(manga: MangaEntity) {
+        if (!session.value.isDeveloperAuthorized) {
+            _uiMessage.value = "إكمال الفصول الناقصة متاح للمشرفين فقط."
+            return
+        }
+        if (_isSyncingChapters.value) return
+        viewModelScope.launch(syncExceptionHandler) {
+            _isSyncingChapters.value = true
+            repository.syncChaptersForMangaDetailed(
+                manga = manga,
+                arabicOnly = false,
+                allowEnglishFallback = true,
+                backfillMissing = true
+            ).onSuccess { report ->
+                val rangeNote = if (report.firstChapterNumber != null && report.lastChapterNumber != null) {
+                    val f = com.example.core.ChapterOrdering.formatNumber(report.firstChapterNumber)
+                    val l = com.example.core.ChapterOrdering.formatNumber(report.lastChapterNumber)
+                    " · النطاق: $f → $l"
+                } else ""
+                val langNote = if (report.fallbackAddedCount > 0 || report.arabicAddedCount > 0) {
+                    " (${report.arabicAddedCount} عربي + ${report.fallbackAddedCount} إنجليزي)"
+                } else ""
+                val warnNote = if (!report.partialWarning.isNullOrBlank()) " · تنبيه: ${report.partialWarning}" else ""
+                _uiMessage.value = if (report.addedCount > 0) {
+                    "✓ اكتمل إكمال الفصول الناقصة: +${report.addedCount} فصل$langNote$rangeNote (${report.skippedDuplicates} مكرر)$warnNote"
+                } else {
+                    "✓ الفصول مكتملة ولا توجد فصول ناقصة حالياً$rangeNote (${report.skippedDuplicates} محفوظ)$warnNote"
+                }
+            }.onFailure { err ->
+                _uiMessage.value = "✗ ${err.message ?: "فشل إكمال الفصول الناقصة"}"
+            }
+            _isSyncingChapters.value = false
         }
     }
 
     fun syncChaptersForManga(
         manga: MangaEntity,
         arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = false,
         silentIfNone: Boolean = false
     ) {
+        // Strictly restrict direct MangaDex sync to authorized admins — regular users read from Supabase only
+        if (!session.value.isDeveloperAuthorized) {
+            if (!silentIfNone) {
+                _uiMessage.value = "مزامنة المصادر الخارجية متاحة للمشرفين فقط — يتم التحديث تلقائياً من قاعدة البيانات."
+            }
+            return
+        }
         if (_isSyncingChapters.value) return
-        viewModelScope.launch {
+        viewModelScope.launch(syncExceptionHandler) {
             _isSyncingChapters.value = true
-            repository.syncChaptersForManga(manga, arabicOnly = arabicOnly)
-                .onSuccess { added ->
-                    if (!silentIfNone || added > 0) {
+            repository.syncChaptersForMangaDetailed(
+                manga = manga,
+                arabicOnly = arabicOnly,
+                allowEnglishFallback = allowEnglishFallback
+            )
+                .onSuccess { report ->
+                    if (!silentIfNone || report.addedCount > 0) {
+                        val fallbackNote = if (report.usedLanguageFallback) " (تم الجلب بالإنجليزية لعدم توفر عربية)" else ""
+                        val externalNote = if (report.externalOnlySkipped > 0) " · ${report.externalOnlySkipped} رابط خارجي" else ""
                         _uiMessage.value = when {
-                            added > 0 -> "✓ +$added"
-                            arabicOnly -> "لا تتوفر فصول عربية لهذا العمل على MangaDex حالياً."
-                            else -> "لا توجد فصول جديدة متاحة حالياً."
+                            report.addedCount > 0 -> "✓ تم إضافة ${report.addedCount} فصل جديد (${report.skippedDuplicates} مكرر تم تجاهله)$fallbackNote$externalNote"
+                            report.usedLanguageFallback -> "لا توجد فصول عربية أو إنجليزية جديدة$externalNote"
+                            arabicOnly -> "لا تتوفر فصول عربية لهذا العمل على MangaDex حالياً$externalNote."
+                            report.externalOnlySkipped > 0 -> "لا توجد فصول مستضافة جديدة (${report.externalOnlySkipped} فصل برابط خارجي فقط)."
+                            else -> "لا توجد فصول جديدة متاحة حالياً (${report.skippedDuplicates} محفوظ مسبقاً)."
                         }
                     }
                 }
                 .onFailure { err ->
                     if (!silentIfNone) {
-                        _uiMessage.value = "✗ ${err.message ?: "Chapter sync failed"}"
+                        _uiMessage.value = "✗ ${err.message ?: "فشلت مزامنة الفصول"}"
                     }
                 }
             _isSyncingChapters.value = false
         }
     }
+
+    fun syncNewChaptersForAllManga(
+        arabicOnly: Boolean = false,
+        allowEnglishFallback: Boolean = true,
+        backfillMissing: Boolean = false
+    ) {
+        if (!session.value.isDeveloperAuthorized) {
+            _uiMessage.value = "مزامنة الفصول متاحة للمشرفين فقط."
+            return
+        }
+        if (_isBulkSyncingChapters.value || _isBusy.value) return
+        viewModelScope.launch(syncExceptionHandler) {
+            _isBulkSyncingChapters.value = true
+            _bulkSyncProgress.value = if (backfillMissing) {
+                "جارٍ إكمال الفصول الناقصة (1 → الأخير)..."
+            } else {
+                "جارٍ تجهيز قائمة الأعمال..."
+            }
+            val report = repository.syncNewChaptersForAllManga(
+                arabicOnly = arabicOnly,
+                allowEnglishFallback = allowEnglishFallback,
+                backfillMissing = backfillMissing,
+                onProgress = { current, total, title ->
+                    _bulkSyncProgress.value = "($current/$total) $title"
+                }
+            )
+            _bulkSyncProgress.value = null
+            _isBulkSyncingChapters.value = false
+            val prefix = if (backfillMissing) "✓ اكتمل إكمال الفصول الناقصة" else "✓ تم فحص"
+            _uiMessage.value = if (report.errors.isEmpty()) {
+                "$prefix ${report.mangaChecked} عمل · +${report.totalChaptersAdded} فصل جديد (${report.totalSkippedDuplicates} مكرر تم تجاهله)"
+            } else {
+                "✓ +${report.totalChaptersAdded} فصل جديد · ${report.errors.size} تنبيه: ${report.errors.first()}"
+            }
+        }
+    }
+
+    fun backfillAllApprovedManga() = syncNewChaptersForAllManga(
+        arabicOnly = false,
+        allowEnglishFallback = true,
+        backfillMissing = true
+    )
 
     fun loadChapterPagesIfNeeded(chapterId: String, forceRefresh: Boolean = false) {
         viewModelScope.launch {

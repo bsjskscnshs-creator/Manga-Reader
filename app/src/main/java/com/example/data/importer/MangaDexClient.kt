@@ -56,6 +56,26 @@ data class MangaDexChapterDto(
     val scanlationGroup: String = ""
 )
 
+data class MangaDexFeedResult(
+    val chapters: List<MangaDexChapterDto>,
+    val totalAvailable: Int,
+    val pagesWalked: Int,
+    val externalOnlySkipped: Int,
+    val emptyPagesSkipped: Int,
+    val usedLanguageFallback: Boolean = false,
+    val partialError: String? = null,
+    val arabicCount: Int = 0,
+    val fallbackFilledCount: Int = 0,
+    val firstChapterNumber: Double? = null,
+    val lastChapterNumber: Double? = null
+)
+
+class MangaDexHttpException(
+    val httpCode: Int,
+    val rawMessage: String,
+    val diagnosticAr: String
+) : IllegalStateException(diagnosticAr)
+
 data class MangaDexAtHomeResult(
     val baseUrl: String,
     val hash: String,
@@ -171,26 +191,124 @@ class MangaDexClient(
     }
 
     /**
-     * Fetches up to [maxChapters] hosted chapters in ascending numerical order,
-     * paginating cleanly so sequences never skip intermediate chapters (e.g. 1 -> 7 -> 70).
+     * Fetches ALL hosted chapters in ascending numerical order using full sequential pagination
+     * (no artificial 400/500 chapter ceiling that cuts off long series like Kaiju No. 8 or Chainsaw Man).
+     * When [arabicOnly] is true and [allowEnglishFallback] is false, returns strictly Arabic (`ar`).
+     * When [arabicOnly] and [allowEnglishFallback] are both true and 0 Arabic chapters exist,
+     * explicitly falls back to English (`en`) and marks [MangaDexFeedResult.usedLanguageFallback] = true.
      */
-    suspend fun fetchAllChapters(
+    suspend fun fetchAllChaptersDetailed(
         mangaExternalId: String,
         translatedLanguages: List<String> = listOf("ar", "en"),
         arabicOnly: Boolean = false,
-        maxChapters: Int = 400
-    ): Result<List<MangaDexChapterDto>> = withContext(Dispatchers.IO) {
+        allowEnglishFallback: Boolean = false,
+        maxChapters: Int = 2500
+    ): Result<MangaDexFeedResult> = withContext(Dispatchers.IO) {
+        val cleanId = mangaExternalId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرّف العمل على MangaDex فارغ (external_id missing)."))
+        }
+        val primaryLangs = if (arabicOnly) listOf("ar") else translatedLanguages.ifEmpty { listOf("ar", "en") }
+        val primaryRes = paginateFeed(cleanId, primaryLangs, maxChapters)
+        if (primaryRes.isFailure) return@withContext primaryRes
+
+        val primary = primaryRes.getOrThrow()
+        if (arabicOnly && allowEnglishFallback && primary.chapters.isEmpty()) {
+            val enRes = paginateFeed(cleanId, listOf("en"), maxChapters)
+            if (enRes.isSuccess) {
+                val enFeed = enRes.getOrThrow()
+                if (enFeed.chapters.isNotEmpty()) {
+                    return@withContext Result.success(enFeed.copy(usedLanguageFallback = true))
+                }
+            }
+        }
+        Result.success(primary)
+    }
+
+    /**
+     * Backfills ALL missing chapters from 1 -> Latest across both Arabic (`ar`) and English (`en`)
+     * by running full offset+limit pagination separately for each language so long series
+     * (like Kimetsu no Yaiba where Arabic starts at Ch. 118) never miss chapters 1..117 or gaps.
+     * Arabic releases are always preferred when a chapter exists in both languages.
+     */
+    suspend fun backfillChaptersDetailed(
+        mangaExternalId: String,
+        maxChapters: Int = 5000
+    ): Result<MangaDexFeedResult> = withContext(Dispatchers.IO) {
+        val cleanId = mangaExternalId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرّف العمل على MangaDex فارغ (external_id missing)."))
+        }
+        val arRes = paginateFeed(cleanId, listOf("ar"), maxChapters)
+        val enRes = paginateFeed(cleanId, listOf("en"), maxChapters)
+
+        if (arRes.isFailure && enRes.isFailure) {
+            return@withContext Result.failure(
+                enRes.exceptionOrNull() ?: arRes.exceptionOrNull() ?: IllegalStateException("فشل جلب الفصول من MangaDex")
+            )
+        }
+        val arFeed = arRes.getOrNull()
+        val enFeed = enRes.getOrNull()
+        val arChapters = arFeed?.chapters.orEmpty()
+        val enChapters = enFeed?.chapters.orEmpty()
+
+        val arKeys = arChapters.map { Math.round(it.chapterNumber * 100.0) }.toSet()
+        val enMissingCount = enChapters.count { Math.round(it.chapterNumber * 100.0) !in arKeys }
+
+        val combined = (arChapters + enChapters)
+            .groupBy { "${Math.round(it.chapterNumber * 100.0)}_${it.language.trim().lowercase()}" }
+            .values
+            .map { group -> group.maxBy { it.pagesCount } }
+            .sortedWith(
+                compareBy<MangaDexChapterDto> { it.chapterNumber }
+                    .thenBy { if (it.language.trim().lowercase() == "ar") 0 else 1 }
+                    .thenBy { it.externalId }
+            )
+
+        val warnings = buildList {
+            arRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { add("ar: $it") }
+            enRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { add("en: $it") }
+            arFeed?.partialError?.takeIf { it.isNotBlank() }?.let { add("ar: $it") }
+            enFeed?.partialError?.takeIf { it.isNotBlank() }?.let { add("en: $it") }
+        }
+
+        Result.success(
+            MangaDexFeedResult(
+                chapters = combined,
+                totalAvailable = (arFeed?.totalAvailable ?: 0) + (enFeed?.totalAvailable ?: 0),
+                pagesWalked = (arFeed?.pagesWalked ?: 0) + (enFeed?.pagesWalked ?: 0),
+                externalOnlySkipped = (arFeed?.externalOnlySkipped ?: 0) + (enFeed?.externalOnlySkipped ?: 0),
+                emptyPagesSkipped = (arFeed?.emptyPagesSkipped ?: 0) + (enFeed?.emptyPagesSkipped ?: 0),
+                usedLanguageFallback = enMissingCount > 0,
+                partialError = warnings.joinToString(" | ").ifBlank { null },
+                arabicCount = arChapters.size,
+                fallbackFilledCount = enMissingCount,
+                firstChapterNumber = combined.firstOrNull()?.chapterNumber,
+                lastChapterNumber = combined.lastOrNull()?.chapterNumber
+            )
+        )
+    }
+
+    private suspend fun paginateFeed(
+        cleanId: String,
+        languages: List<String>,
+        maxChapters: Int
+    ): Result<MangaDexFeedResult> {
         val pageSize = 100
-        val maxPages = (maxChapters.coerceIn(100, 500) + pageSize - 1) / pageSize
+        val cappedMax = maxChapters.coerceIn(100, 5000)
+        val maxPages = (cappedMax + pageSize - 1) / pageSize
         val collected = mutableListOf<MangaDexChapterDto>()
         var offset = 0
+        var totalRemote = 0
+        var pagesWalked = 0
+        var externalOnlySkipped = 0
+        var emptyPagesSkipped = 0
         var lastError: Throwable? = null
-        val effectiveLanguages = if (arabicOnly) listOf("ar") else translatedLanguages
+        val failedOffsets = mutableListOf<Int>()
 
         for (page in 0 until maxPages) {
-            val cleanId = mangaExternalId.trim()
             val base = "$API_BASE_URL/manga/$cleanId/feed".toHttpUrlOrNull()
-                ?: return@withContext Result.failure(IllegalArgumentException("Malformed MangaDex feed URL"))
+                ?: return Result.failure(IllegalArgumentException("Malformed MangaDex feed URL"))
             val builder = base.newBuilder()
                 .addQueryParameter("limit", pageSize.toString())
                 .addQueryParameter("offset", offset.toString())
@@ -200,49 +318,110 @@ class MangaDexClient(
                 .addQueryParameter("contentRating[]", "suggestive")
                 .addQueryParameter("includeEmptyPages", "0")
                 .addQueryParameter("includeExternalUrl", "0")
-            effectiveLanguages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
+            languages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.forEach { lang ->
                 builder.addQueryParameter("translatedLanguage[]", lang)
             }
-            val res = executeGetJson(builder.build().toString())
+            val url = builder.build().toString()
+            var res = executeGetJson(url)
+            var retries = 0
+            while (res.isFailure && retries < 2) {
+                retries++
+                delay(if (retries == 1) 600L else 1400L)
+                res = executeGetJson(url)
+            }
             if (res.isFailure) {
                 lastError = res.exceptionOrNull()
+                failedOffsets.add(offset)
                 break
             }
+            pagesWalked++
             val raw = res.getOrThrow()
-            val rawDataCount = runCatching { JSONObject(raw).optJSONArray("data")?.length() ?: 0 }.getOrDefault(0)
-            val total = runCatching { JSONObject(raw).optInt("total", 0) }.getOrDefault(0)
-            val parsed = parseChaptersFeedResponse(raw)
-            collected.addAll(parsed)
+            val stats = parseChaptersFeedPageWithStats(raw)
+            if (stats.total > 0) totalRemote = stats.total
+            externalOnlySkipped += stats.externalOnlySkipped
+            emptyPagesSkipped += stats.emptyPagesSkipped
+            collected.addAll(stats.chapters)
             offset += pageSize
-            if (rawDataCount < pageSize || (total > 0 && offset >= total)) break
+            // Loop strictly until data is empty or offset has exhausted remote total.
+            // Do NOT break early on rawDataCount < pageSize if totalRemote indicates more rows remain.
+            if (stats.rawDataCount == 0) break
+            if (totalRemote > 0 && offset >= totalRemote) break
+            if (totalRemote == 0 && stats.rawDataCount < pageSize) break
         }
 
         if (collected.isEmpty() && lastError != null) {
-            return@withContext Result.failure(lastError)
+            return Result.failure(lastError)
         }
         val deduplicated = collected
-            .groupBy { "${Math.round(it.chapterNumber * 100.0)}_${it.language}" }
+            .groupBy { "${Math.round(it.chapterNumber * 100.0)}_${it.language.trim().lowercase()}" }
             .values
             .map { group -> group.maxBy { it.pagesCount } }
-            .sortedWith(compareBy<MangaDexChapterDto> { it.chapterNumber }.thenBy { if (it.language == "ar") 0 else 1 })
-        Result.success(deduplicated)
+            .sortedWith(
+                compareBy<MangaDexChapterDto> { it.chapterNumber }
+                    .thenBy { if (it.language.trim().lowercase() == "ar") 0 else 1 }
+                    .thenBy { it.externalId }
+            )
+        val arCount = deduplicated.count { it.language.trim().lowercase() == "ar" }
+        val warning = if (failedOffsets.isNotEmpty() && lastError != null) {
+            "توقف الترقيم عند offset=${failedOffsets.first()}: ${lastError.message.orEmpty()}"
+        } else {
+            lastError?.message
+        }
+        return Result.success(
+            MangaDexFeedResult(
+                chapters = deduplicated,
+                totalAvailable = totalRemote.coerceAtLeast(deduplicated.size),
+                pagesWalked = pagesWalked,
+                externalOnlySkipped = externalOnlySkipped,
+                emptyPagesSkipped = emptyPagesSkipped,
+                usedLanguageFallback = false,
+                partialError = warning,
+                arabicCount = arCount,
+                fallbackFilledCount = 0,
+                firstChapterNumber = deduplicated.firstOrNull()?.chapterNumber,
+                lastChapterNumber = deduplicated.lastOrNull()?.chapterNumber
+            )
+        )
     }
+
+    /**
+     * Fetches up to [maxChapters] hosted chapters in ascending numerical order.
+     */
+    suspend fun fetchAllChapters(
+        mangaExternalId: String,
+        translatedLanguages: List<String> = listOf("ar", "en"),
+        arabicOnly: Boolean = false,
+        maxChapters: Int = 2500
+    ): Result<List<MangaDexChapterDto>> = fetchAllChaptersDetailed(
+        mangaExternalId = mangaExternalId,
+        translatedLanguages = translatedLanguages,
+        arabicOnly = arabicOnly,
+        allowEnglishFallback = false,
+        maxChapters = maxChapters
+    ).map { it.chapters }
 
     suspend fun fetchChapterPages(
         chapterExternalId: String,
         preferDataSaver: Boolean = true
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         val cleanId = chapterExternalId.trim()
-        if (cleanId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty MangaDex chapter ID"))
+        if (cleanId.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("معرّف الفصل على MangaDex فارغ (external_id missing).")
+            )
+        }
         executeGetJson("$API_BASE_URL/at-home/server/$cleanId").mapCatching { raw ->
             val result = parseAtHomeResponse(raw)
-            val chosen = if (preferDataSaver && result.dataSaverUrls.isNotEmpty()) {
-                result.dataSaverUrls
+            // Prefer dataSaver for faster mobile loading, automatically fallback to full data quality
+            val chosen = if (preferDataSaver) {
+                result.dataSaverUrls.ifEmpty { result.dataUrls }
             } else {
-                result.dataUrls
+                result.dataUrls.ifEmpty { result.dataSaverUrls }
             }
             if (chosen.isEmpty()) {
-                throw IllegalStateException("MangaDex returned no hosted pages for chapter $cleanId")
+                throw IllegalStateException(
+                    "استجاب خادم MangaDex @Home بدون صور (empty pages / 0 images) للفصل: $cleanId. قد يكون الفصل مرتبطاً برابط خارجي أو أُزيلت ملفاته."
+                )
             }
             chosen
         }
@@ -285,8 +464,13 @@ class MangaDexClient(
                         }
                         delay(waitMs)
                     } else {
+                        val rawMsg = resp.message.ifBlank { "Request failed" }
                         return Result.failure(
-                            IllegalStateException("MangaDex HTTP ${resp.code}: ${resp.message.ifBlank { "Request failed" }}")
+                            MangaDexHttpException(
+                                httpCode = resp.code,
+                                rawMessage = rawMsg,
+                                diagnosticAr = formatHttpErrorAr(resp.code, rawMsg)
+                            )
                         )
                     }
                 }
@@ -297,7 +481,14 @@ class MangaDexClient(
                 }
             }
         }
-        return Result.failure(lastError ?: IllegalStateException("MangaDex request failed"))
+        val finalMsg = when (lastError) {
+            is java.net.UnknownHostException -> "تعذر الوصول إلى خادم MangaDex (خطأ DNS/انقطاع الإنترنت)."
+            is java.net.SocketTimeoutException -> "انتهت مهلة الاتصال بخادم MangaDex (Timeout)."
+            is javax.net.ssl.SSLException -> "خطأ في شهادة الأمان SSL أثناء الاتصال بـ MangaDex."
+            is java.io.IOException -> "خطأ شبكة أثناء جلب البيانات من MangaDex: ${lastError?.message.orEmpty()}"
+            else -> lastError?.message ?: "فشل الطلب من خادم MangaDex."
+        }
+        return Result.failure(IllegalStateException(finalMsg, lastError))
     }
 
     private suspend fun throttle() {
@@ -316,6 +507,17 @@ class MangaDexClient(
         const val USER_AGENT = "MY-MANGA-Android/1.0"
         const val ATTRIBUTION_NOTE = "MangaDex API v5 (public metadata & hosted chapters)"
         private const val MAX_RETRIES = 3
+        private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        fun isValidUuid(value: String?): Boolean = !value.isNullOrBlank() && UUID_REGEX.matches(value.trim())
+
+        fun formatHttpErrorAr(code: Int, rawMessage: String): String = when (code) {
+            404, 410 -> "الفصل أو الصور غير موجودة على خادم MangaDex (HTTP $code). ربما حُذف الفصل أو تغيّر رابط المصدر."
+            403 -> "تم رفض الوصول من خادم الصور (HTTP 403 / حظر CORS أو حماية الخادم)."
+            429 -> "تم تجاوز حد الطلبات المؤقت لخادم MangaDex (HTTP 429). أعد المحاولة بعد لحظات."
+            in 500..599 -> "خادم MangaDex يواجه عطلاً مؤقتاً (HTTP $code). أعد المحاولة لاحقاً."
+            else -> "خطأ من خادم MangaDex (HTTP $code: $rawMessage)"
+        }
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -444,9 +646,21 @@ class MangaDexClient(
             )
         }
 
-        fun parseChaptersFeedResponse(raw: String): List<MangaDexChapterDto> {
-            val data = JSONObject(raw).optJSONArray("data") ?: return emptyList()
+        data class ParsedFeedPage(
+            val chapters: List<MangaDexChapterDto>,
+            val total: Int,
+            val rawDataCount: Int,
+            val externalOnlySkipped: Int,
+            val emptyPagesSkipped: Int
+        )
+
+        fun parseChaptersFeedPageWithStats(raw: String): ParsedFeedPage {
+            val root = JSONObject(raw)
+            val total = root.optInt("total", 0)
+            val data = root.optJSONArray("data") ?: return ParsedFeedPage(emptyList(), total, 0, 0, 0)
             val parsed = mutableListOf<MangaDexChapterDto>()
+            var externalOnlySkipped = 0
+            var emptyPagesSkipped = 0
             for (i in 0 until data.length()) {
                 val obj = data.optJSONObject(i) ?: continue
                 val id = obj.optString("id").trim()
@@ -454,8 +668,14 @@ class MangaDexClient(
                 val attrs = obj.optJSONObject("attributes") ?: continue
                 val pages = attrs.optInt("pages", 0)
                 val externalUrl = if (attrs.isNull("externalUrl")) "" else attrs.optString("externalUrl").trim()
-                // Skip external-only licensed redirects and empty chapters — never fabricate pages
-                if (pages <= 0 || externalUrl.isNotBlank()) continue
+                if (externalUrl.isNotBlank()) {
+                    externalOnlySkipped++
+                    continue
+                }
+                if (pages <= 0) {
+                    emptyPagesSkipped++
+                    continue
+                }
 
                 val chNumStr = if (attrs.isNull("chapter")) "" else attrs.optString("chapter").trim()
                 val chapterNumber = com.example.core.ChapterOrdering.parseChapterNumber(chNumStr)
@@ -487,9 +707,19 @@ class MangaDexClient(
                     )
                 )
             }
+            return ParsedFeedPage(
+                chapters = parsed,
+                total = total,
+                rawDataCount = data.length(),
+                externalOnlySkipped = externalOnlySkipped,
+                emptyPagesSkipped = emptyPagesSkipped
+            )
+        }
 
+        fun parseChaptersFeedResponse(raw: String): List<MangaDexChapterDto> {
+            val page = parseChaptersFeedPageWithStats(raw)
             // Deduplicate identical (chapterNumber, language) keeping the release with most pages
-            return parsed
+            return page.chapters
                 .groupBy { "${it.chapterNumber}_${it.language}" }
                 .values
                 .map { group -> group.maxBy { it.pagesCount } }

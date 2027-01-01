@@ -133,6 +133,64 @@ object ChapterOrdering {
     }
 
     /**
+     * Summary of chapter sequence coverage and missing Arabic gaps for a work.
+     */
+    data class ChapterGapSummary(
+        val minChapter: Double = 0.0,
+        val maxChapter: Double = 0.0,
+        val uniqueChaptersCount: Int = 0,
+        val arabicCount: Int = 0,
+        val nonArabicCount: Int = 0,
+        val firstArabicChapter: Double? = null,
+        val missingArabicCount: Int = 0,
+        val missingIntegerCount: Int = 0
+    )
+
+    /**
+     * Computes numeric range, Arabic vs non-Arabic coverage, and missing chapter gaps
+     * (e.g. Kimetsu no Yaiba having Arabic from 118+ while English covers 1..117).
+     */
+    fun analyzeGaps(chapters: List<ChapterEntity>): ChapterGapSummary {
+        val approved = chapters.filter {
+            it.chapterNumber.isFinite() && it.approvalStatus.equals("approved", ignoreCase = true)
+        }
+        if (approved.isEmpty()) return ChapterGapSummary()
+
+        val allKeys = approved.map { chapterKey(it.chapterNumber) }.toSet()
+        val arabicKeys = approved
+            .filter { it.language.trim().lowercase() == "ar" }
+            .map { chapterKey(it.chapterNumber) }
+            .toSet()
+        val nonArabicKeys = approved
+            .filter { it.language.trim().lowercase() != "ar" }
+            .map { chapterKey(it.chapterNumber) }
+            .toSet()
+
+        val arabicNums = approved
+            .filter { it.language.trim().lowercase() == "ar" }
+            .map { it.chapterNumber }
+            .sorted()
+
+        val allNums = approved.map { it.chapterNumber }.sorted()
+        val minCh = allNums.first()
+        val maxCh = allNums.last()
+        val integerPresent = approved.map { it.chapterNumber.toInt() }.filter { it >= 1 }.toSet()
+        val maxInt = maxCh.toInt().coerceAtMost(5000)
+        val missingInt = if (maxInt >= 1) (1..maxInt).count { it !in integerPresent } else 0
+
+        return ChapterGapSummary(
+            minChapter = minCh,
+            maxChapter = maxCh,
+            uniqueChaptersCount = allKeys.size,
+            arabicCount = arabicKeys.size,
+            nonArabicCount = nonArabicKeys.size,
+            firstArabicChapter = arabicNums.firstOrNull(),
+            missingArabicCount = (nonArabicKeys - arabicKeys).size,
+            missingIntegerCount = missingInt
+        )
+    }
+
+    /**
      * Resolves the accurate display chapter count for a manga card or detail pill.
      */
     fun effectiveCount(mangaCountField: Int, liveCounts: Map<String, Int>, mangaId: String): Int {
