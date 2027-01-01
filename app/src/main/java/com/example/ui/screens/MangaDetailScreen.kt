@@ -973,7 +973,7 @@ fun MangaDetailScreen(
                 )
                 showReportDialog = false
             }
-        )
+    
     }
 }
 
