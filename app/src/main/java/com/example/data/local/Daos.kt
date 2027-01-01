@@ -7,6 +7,11 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class MangaChapterCount(
+    val mangaId: String,
+    val count: Int
+)
+
 @Dao
 interface MangaDao {
     @Query("SELECT * FROM manga WHERE approvalStatus = 'approved' ORDER BY updatedAt DESC")
@@ -63,8 +68,11 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE sourceId = :sourceId AND externalId = :externalId LIMIT 1")
     suspend fun findBySourceExternal(sourceId: String, externalId: String): ChapterEntity?
 
-    @Query("SELECT COUNT(*) FROM chapters WHERE mangaId = :mangaId")
+    @Query("SELECT COUNT(DISTINCT chapterNumber) FROM chapters WHERE mangaId = :mangaId")
     suspend fun countForManga(mangaId: String): Int
+
+    @Query("SELECT mangaId, COUNT(DISTINCT chapterNumber) AS count FROM chapters WHERE approvalStatus = 'approved' GROUP BY mangaId")
+    fun observeApprovedChapterCountsByManga(): Flow<List<MangaChapterCount>>
 
     @Query("SELECT MAX(publishedAt) FROM chapters WHERE mangaId = :mangaId")
     suspend fun latestPublishedAtForManga(mangaId: String): Long?

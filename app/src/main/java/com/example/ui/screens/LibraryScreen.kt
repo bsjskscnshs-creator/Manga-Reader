@@ -73,7 +73,8 @@ fun LibraryScreen(
     onSortSelect: (LibrarySort) -> Unit,
     onLoadMore: () -> Unit,
     onOpenManga: (String) -> Unit,
-    onOpenAdminSources: () -> Unit
+    onOpenAdminSources: () -> Unit,
+    chapterCounts: Map<String, Int> = emptyMap()
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -311,6 +312,7 @@ fun LibraryScreen(
                 items(paged, key = { it.id }) { manga ->
                     MangaCoverCard(
                         manga = manga,
+                        chapterCountOverride = com.example.core.ChapterOrdering.effectiveCount(manga.chaptersCount, chapterCounts, manga.id),
                         onClick = { onOpenManga(manga.id) }
                     )
                 }

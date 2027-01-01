@@ -141,6 +141,7 @@ fun AdminScreen(
     var showAddCategory by remember { mutableStateOf(false) }
     var showBulkMangaDex by remember { mutableStateOf(false) }
     val mangaDexTags by viewModel.mangaDexTags.collectAsStateWithLifecycle()
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
 
     val tabs = listOf(
         strings.adminOverview,
@@ -322,7 +323,7 @@ fun AdminScreen(
                                         ) {
                                             StatusBadge(label = statusLabel, color = statusColor)
                                             Text(
-                                                text = "${m.chaptersCount} ${strings.chapters}$flag",
+                                                text = "${com.example.core.ChapterOrdering.effectiveCount(m.chaptersCount, chapterCounts, m.id)} ${strings.chapters}$flag",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = AuroraCyan,
                                                 maxLines = 1,

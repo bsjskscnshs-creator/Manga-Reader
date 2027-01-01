@@ -136,9 +136,11 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 fun MangaCoverCard(
     manga: MangaEntity,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    chapterCountOverride: Int? = null
 ) {
     val strings = LocalAppStrings.current
+    val displayChapterCount = chapterCountOverride?.takeIf { it > 0 } ?: manga.chaptersCount
     val statusColor = when (manga.status) {
         "completed" -> StatusEmerald
         "hiatus" -> StatusAmber
@@ -167,9 +169,10 @@ fun MangaCoverCard(
                     .aspectRatio(0.72f)
                     .background(CardSlate)
             ) {
-                if (manga.coverUrl.isNotBlank()) {
+                val safeCoverUrl = com.example.core.SafeJson.safeImageUrl(manga.coverUrl)
+                if (safeCoverUrl.isNotBlank()) {
                     AsyncImage(
-                        model = manga.coverUrl,
+                        model = safeCoverUrl,
                         contentDescription = stringResource(R.string.cd_manga_cover),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -220,7 +223,8 @@ fun MangaCoverCard(
                 }
 
                 // Rating badge
-                if (manga.ratingAvg > 0f) {
+                val safeRating = if (manga.ratingAvg.isFinite()) manga.ratingAvg.coerceIn(0f, 5f) else 0f
+                if (safeRating > 0f) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = ObsidianBlack.copy(alpha = 0.78f),
@@ -240,7 +244,7 @@ fun MangaCoverCard(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "%.1f".format(manga.ratingAvg),
+                                text = "%.1f".format(safeRating),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )
@@ -249,7 +253,7 @@ fun MangaCoverCard(
                 }
 
                 Text(
-                    text = "${manga.chaptersCount} ${strings.chapters}",
+                    text = "$displayChapterCount ${strings.chapters}",
                     style = MaterialTheme.typography.labelSmall,
                     color = AuroraCyan,
                     modifier = Modifier

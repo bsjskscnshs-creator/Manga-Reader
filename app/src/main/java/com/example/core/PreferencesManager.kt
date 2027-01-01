@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -65,6 +66,10 @@ class PreferencesManager(private val context: Context) {
         val IS_ADMIN = booleanPreferencesKey("sb_is_admin")
         val PKCE_VERIFIER = stringPreferencesKey("sb_pkce_verifier")
         val ARABIC_ONLY_FILTER = booleanPreferencesKey("arabic_only_filter")
+        val CHAPTER_SORT_ASC = booleanPreferencesKey("chapter_sort_ascending")
+
+        fun readChaptersKey(userId: String) =
+            stringSetPreferencesKey("read_chapters_${userId.ifBlank { "local" }}")
     }
 
     val language: Flow<AppLanguage> = context.dataStore.data.map { prefs ->
@@ -73,6 +78,14 @@ class PreferencesManager(private val context: Context) {
 
     val arabicOnlyFilter: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.ARABIC_ONLY_FILTER] ?: false
+    }
+
+    val chapterSortAscending: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CHAPTER_SORT_ASC] ?: false
+    }
+
+    fun observeReadChapterIds(userId: String): Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[Keys.readChaptersKey(userId)].orEmpty()
     }
 
     val readerSettings: Flow<ReaderSettings> = context.dataStore.data.map { prefs ->
@@ -105,6 +118,21 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setArabicOnlyFilter(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ARABIC_ONLY_FILTER] = enabled }
+    }
+
+    suspend fun setChapterSortAscending(ascending: Boolean) {
+        context.dataStore.edit { it[Keys.CHAPTER_SORT_ASC] = ascending }
+    }
+
+    suspend fun markChapterRead(userId: String, chapterId: String) {
+        if (chapterId.isBlank()) return
+        val key = Keys.readChaptersKey(userId)
+        context.dataStore.edit { prefs ->
+            val current = prefs[key].orEmpty()
+            if (chapterId !in current) {
+                prefs[key] = (current + chapterId).toList().takeLast(2000).toSet()
+            }
+        }
     }
 
     suspend fun setReaderMode(mode: ReaderMode) {

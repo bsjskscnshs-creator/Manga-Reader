@@ -3,11 +3,15 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.core.ChapterOrdering
+import com.example.core.CrashReporter
 import com.example.core.GoogleSignInHelper
 import com.example.core.PreferencesManager
+import com.example.core.SafeJson
 import com.example.core.StoredSession
 import com.example.core.SupabaseConfig
 import com.example.core.UrlSecurityValidator
+import kotlinx.coroutines.CancellationException
 import com.example.data.importer.MangaDexTag
 import com.example.data.importer.SourceImporterEngine
 import com.example.data.local.CategoryEntity
@@ -93,6 +97,14 @@ class MangaRepository(
     fun observeManga(id: String): Flow<MangaEntity?> = mangaDao.observeMangaById(id)
     fun observeChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeApprovedForManga(mangaId)
     fun observeAllChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeAllForManga(mangaId)
+    fun observeChapterCountsByManga(): Flow<Map<String, Int>> =
+        chapterDao.observeApprovedChapterCountsByManga().map { list ->
+            list.associate { it.mangaId to it.count }
+        }
+    fun observeReadChapterIds(userId: String): Flow<Set<String>> = preferences.observeReadChapterIds(userId)
+    suspend fun markChapterRead(userId: String, chapterId: String) {
+        preferences.markChapterRead(userId, chapterId)
+    }
     fun observePages(chapterId: String): Flow<List<ChapterPageEntity>> = chapterDao.observePages(chapterId)
     fun observeFavorites(userId: String): Flow<List<FavoriteEntity>> = activityDao.observeFavorites(userId)
     fun observeFavorite(userId: String, mangaId: String): Flow<FavoriteEntity?> = activityDao.observeFavorite(userId, mangaId)
@@ -135,25 +147,40 @@ class MangaRepository(
 
     suspend fun checkSupabaseAndSync(): PingResult {
         _syncState.value = SyncState.Syncing
-        val ping = supabase.checkHealth()
-        refreshAuthSettings()
-        if (!ping.ok) {
-            _syncState.value = SyncState.Disconnected(ping.message, isMissingKey = ping.isMissingKey)
-            if (ping.isPermissionDenied) {
-                val stored = preferences.getSessionSnapshot()
-                if (stored.isSignedIn) {
-                    restoreAndRefreshSessionIfNeeded(stored)
+        return try {
+            val ping = supabase.checkHealth()
+            runCatching { refreshAuthSettings() }
+            if (!ping.ok) {
+                _syncState.value = SyncState.Disconnected(ping.message, isMissingKey = ping.isMissingKey)
+                if (ping.isPermissionDenied) {
+                    val stored = preferences.getSessionSnapshot()
+                    if (stored.isSignedIn) {
+                        restoreAndRefreshSessionIfNeeded(stored)
+                    }
                 }
+                return ping
             }
-            return ping
+            _syncState.value = SyncState.Connected(ping.message, ping.latencyMs)
+            syncPublicCatalogFromSupabase()
+            val stored = preferences.getSessionSnapshot()
+            if (stored.isSignedIn) {
+                restoreAndRefreshSessionIfNeeded(stored)
+            }
+            ping
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e("MangaRepository", "checkSupabaseAndSync failed safely: ${t.message}", t)
+            CrashReporter.record(t, source = "supabase_sync", isFatal = false, persist = false)
+            val fallback = PingResult(
+                ok = false,
+                httpCode = 0,
+                latencyMs = 0,
+                message = "تعذرت مزامنة البيانات حالياً: ${t.message ?: t.javaClass.simpleName}"
+            )
+            _syncState.value = SyncState.Disconnected(fallback.message, isMissingKey = false)
+            fallback
         }
-        _syncState.value = SyncState.Connected(ping.message, ping.latencyMs)
-        syncPublicCatalogFromSupabase()
-        val stored = preferences.getSessionSnapshot()
-        if (stored.isSignedIn) {
-            restoreAndRefreshSessionIfNeeded(stored)
-        }
-        return ping
     }
 
     /**
@@ -162,138 +189,206 @@ class MangaRepository(
      * rejects the refresh token (never logs out users on transient network errors).
      */
     suspend fun restoreAndRefreshSessionIfNeeded(stored: StoredSession) {
-        val userCheck = supabase.getUserFromAccessToken(stored.accessToken, stored.refreshToken)
-        if (userCheck.isSuccess) {
-            val freshUser = userCheck.getOrThrow()
-            finalizeAuthSession(freshUser)
-            return
-        }
-        val err = userCheck.exceptionOrNull()
-        if (err is SupabaseHttpException && err.httpCode == 401) {
-            if (stored.refreshToken.isNotBlank()) {
-                val refreshed = supabase.refreshSession(stored.refreshToken)
-                if (refreshed.isSuccess) {
-                    finalizeAuthSession(refreshed.getOrThrow())
-                    return
-                }
-                val refreshErr = refreshed.exceptionOrNull()
-                if (refreshErr is SupabaseHttpException && refreshErr.httpCode in listOf(400, 401)) {
+        try {
+            val userCheck = supabase.getUserFromAccessToken(stored.accessToken, stored.refreshToken)
+            if (userCheck.isSuccess) {
+                val freshUser = userCheck.getOrThrow()
+                finalizeAuthSession(freshUser)
+                return
+            }
+            val err = userCheck.exceptionOrNull()
+            if (err is SupabaseHttpException && err.httpCode == 401) {
+                if (stored.refreshToken.isNotBlank()) {
+                    val refreshed = supabase.refreshSession(stored.refreshToken)
+                    if (refreshed.isSuccess) {
+                        finalizeAuthSession(refreshed.getOrThrow())
+                        return
+                    }
+                    val refreshErr = refreshed.exceptionOrNull()
+                    if (refreshErr is SupabaseHttpException && refreshErr.httpCode in listOf(400, 401)) {
+                        preferences.clearSession()
+                        return
+                    }
+                } else {
                     preferences.clearSession()
                     return
                 }
-            } else {
-                preferences.clearSession()
-                return
             }
-        }
-        // Network error or temporary server issue — keep the stored session intact
-        val isAdmin = supabase.verifyServerAdminRole(stored.accessToken, stored.userId)
-        preferences.updateAdminVerified(isAdmin)
-        syncUserDataFromSupabase(stored)
-        if (isAdmin) {
-            syncAdminDataFromSupabase(stored.accessToken)
+            // Network error or temporary server issue — keep the stored session intact
+            val isAdmin = runCatching {
+                supabase.verifyServerAdminRole(stored.accessToken, stored.userId)
+            }.getOrDefault(stored.isAdminVerified)
+            preferences.updateAdminVerified(isAdmin)
+            runCatching { syncUserDataFromSupabase(stored) }
+                .onFailure { Log.w("MangaRepository", "User data sync skipped: ${it.message}") }
+            if (isAdmin) {
+                runCatching { syncAdminDataFromSupabase(stored.accessToken) }
+                    .onFailure { Log.w("MangaRepository", "Admin data sync skipped: ${it.message}") }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e("MangaRepository", "restoreAndRefreshSessionIfNeeded error: ${t.message}", t)
         }
     }
 
     private suspend fun syncPublicCatalogFromSupabase() {
-        val token = preferences.getSessionSnapshot().accessToken.ifBlank { null }
-        supabase.getTable(
-            "categories",
-            mapOf("select" to "*", "order" to "sort_order.asc"),
-            token
-        ).onSuccess { arr ->
-            val mapped = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        CategoryEntity(
-                            id = o.optString("id"),
-                            slug = o.optString("slug"),
-                            nameAr = o.optString("name_ar"),
-                            nameEn = o.optString("name_en"),
-                            nameFr = o.optString("name_fr"),
-                            description = o.optString("description"),
-                            sortOrder = o.optInt("sort_order", i)
+        val token = runCatching { preferences.getSessionSnapshot().accessToken.ifBlank { null } }.getOrNull()
+
+        // 1. Categories (isolated per-table + per-row guards)
+        try {
+            supabase.getTable(
+                "categories",
+                mapOf("select" to "*", "order" to "sort_order.asc"),
+                token
+            ).onSuccess { arr ->
+                val seenSlugs = mutableSetOf<String>()
+                val mapped = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = SafeJson.string(o, "id")
+                        val slug = SafeJson.string(o, "slug").lowercase()
+                        if (id.isBlank() || slug.isBlank() || !seenSlugs.add(slug)) continue
+                        add(
+                            CategoryEntity(
+                                id = id,
+                                slug = slug,
+                                nameAr = SafeJson.string(o, "name_ar", slug),
+                                nameEn = SafeJson.string(o, "name_en", slug),
+                                nameFr = SafeJson.string(o, "name_fr", slug),
+                                description = SafeJson.string(o, "description"),
+                                sortOrder = SafeJson.int(o, "sort_order", i)
+                            )
                         )
-                    )
+                    }
+                }
+                if (mapped.isNotEmpty()) {
+                    try {
+                        categoryDao.upsertAll(mapped)
+                    } catch (e: Throwable) {
+                        Log.w("MangaRepository", "Batch category upsert fallback: ${e.message}")
+                        mapped.forEach { cat -> runCatching { categoryDao.upsert(cat) } }
+                    }
                 }
             }
-            if (mapped.isNotEmpty()) categoryDao.upsertAll(mapped)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("MangaRepository", "Failed to sync categories safely: ${t.message}")
         }
 
+        // 2. Approved Manga (isolated per-table + per-row guards)
         val fetchedMangaIds = mutableSetOf<String>()
-        supabase.getTable(
-            "manga",
-            mapOf(
-                "select" to "*",
-                "approval_status" to "eq.approved",
-                "order" to "updated_at.desc",
-                "limit" to "200"
-            ),
-            token
-        ).onSuccess { arr ->
-            val mapped = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val entity = o.toMangaEntity()
-                    if (entity.id.isNotBlank()) {
+        try {
+            supabase.getTable(
+                "manga",
+                mapOf(
+                    "select" to "*",
+                    "approval_status" to "eq.approved",
+                    "order" to "updated_at.desc",
+                    "limit" to "200"
+                ),
+                token
+            ).onSuccess { arr ->
+                val seenSourceExt = mutableSetOf<String>()
+                val mapped = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val entity = runCatching { o.toMangaEntity() }.getOrNull() ?: continue
+                        if (entity.id.isBlank() || entity.title.isBlank()) continue
+                        val src = entity.sourceId
+                        val ext = entity.externalId
+                        if (!src.isNullOrBlank() && !ext.isNullOrBlank()) {
+                            val pairKey = "$src::$ext"
+                            if (!seenSourceExt.add(pairKey)) continue
+                        }
                         fetchedMangaIds.add(entity.id)
                         add(entity)
                     }
                 }
+                if (mapped.isNotEmpty()) {
+                    try {
+                        mangaDao.upsertAll(mapped)
+                    } catch (e: Throwable) {
+                        Log.w("MangaRepository", "Batch manga upsert fallback: ${e.message}")
+                        mapped.forEach { m -> runCatching { mangaDao.upsert(m) } }
+                    }
+                }
+            }.onFailure { err ->
+                Log.w("MangaRepository", "Failed to sync approved manga from Supabase: ${err.message}")
             }
-            if (mapped.isNotEmpty()) mangaDao.upsertAll(mapped)
-        }.onFailure { err ->
-            Log.w("MangaRepository", "Failed to sync approved manga from Supabase: ${err.message}")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("MangaRepository", "Failed to parse/save manga safely: ${t.message}")
         }
 
-        supabase.getTable(
-            "chapters",
-            mapOf(
-                "select" to "*",
-                "approval_status" to "eq.approved",
-                "order" to "published_at.desc",
-                "limit" to "500"
-            ),
-            token
-        ).onSuccess { arr ->
-            val mapped = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val mangaId = o.optString("manga_id")
-                    if (mangaId.isBlank()) continue
-                    if (mangaId !in fetchedMangaIds && mangaDao.getMangaById(mangaId) == null) continue
-                    val chId = o.optString("id")
-                    if (chId.isBlank()) continue
-                    add(
-                        ChapterEntity(
-                            id = chId,
-                            mangaId = mangaId,
-                            chapterNumber = o.optDouble("chapter_number", 1.0),
-                            title = o.optString("title"),
-                            language = o.optString("language", "ar").ifBlank { "ar" },
-                            pagesCount = o.optInt("pages_count", 0),
-                            viewsCount = o.optLong("views_count", 0),
-                            approvalStatus = o.optString("approval_status", "approved"),
-                            sourceId = o.optString("source_id").ifBlank { null },
-                            externalId = o.optString("external_id").ifBlank { null },
-                            externalUrl = o.optString("external_url"),
-                            publishedAt = parseIsoMillis(o.optString("published_at"))
+        // 3. Approved Chapters (isolated per-table + per-row guards + FK protection)
+        try {
+            supabase.getTable(
+                "chapters",
+                mapOf(
+                    "select" to "*",
+                    "approval_status" to "eq.approved",
+                    "order" to "published_at.desc",
+                    "limit" to "500"
+                ),
+                token
+            ).onSuccess { arr ->
+                val existingMangaCache = mutableMapOf<String, Boolean>()
+                val mapped = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val mangaId = SafeJson.string(o, "manga_id")
+                        val chId = SafeJson.string(o, "id")
+                        if (mangaId.isBlank() || chId.isBlank()) continue
+                        val mangaExists = existingMangaCache.getOrPut(mangaId) {
+                            mangaId in fetchedMangaIds || (runCatching { mangaDao.getMangaById(mangaId) != null }.getOrDefault(false))
+                        }
+                        if (!mangaExists) continue
+                        val rawNum = SafeJson.double(o, "chapter_number", 1.0)
+                        val safeNum = if (rawNum.isFinite() && rawNum >= 0.0) rawNum else 0.0
+                        add(
+                            ChapterEntity(
+                                id = chId,
+                                mangaId = mangaId,
+                                chapterNumber = safeNum,
+                                title = SafeJson.string(o, "title"),
+                                language = SafeJson.string(o, "language", "ar").ifBlank { "ar" },
+                                pagesCount = SafeJson.int(o, "pages_count", 0).coerceAtLeast(0),
+                                viewsCount = SafeJson.long(o, "views_count", 0L).coerceAtLeast(0L),
+                                approvalStatus = SafeJson.string(o, "approval_status", "approved"),
+                                sourceId = SafeJson.nullableString(o, "source_id"),
+                                externalId = SafeJson.nullableString(o, "external_id"),
+                                externalUrl = SafeJson.safeImageUrl(SafeJson.string(o, "external_url")),
+                                publishedAt = parseIsoMillis(SafeJson.string(o, "published_at"))
+                            )
                         )
-                    )
+                    }
                 }
-            }
-            if (mapped.isNotEmpty()) {
-                chapterDao.upsertAll(mapped)
-                // Recompute chapter counts locally so cards stay accurate even if remote chapters_count lagged
-                mapped.map { it.mangaId }.distinct().forEach { mid ->
-                    val count = chapterDao.countForManga(mid)
-                    val latestAt = chapterDao.latestPublishedAtForManga(mid) ?: System.currentTimeMillis()
-                    mangaDao.updateChapterStats(mid, count, latestAt)
+                if (mapped.isNotEmpty()) {
+                    try {
+                        chapterDao.upsertAll(mapped)
+                    } catch (e: Throwable) {
+                        Log.w("MangaRepository", "Batch chapter upsert fallback: ${e.message}")
+                        mapped.forEach { ch -> runCatching { chapterDao.upsert(ch) } }
+                    }
+                    // Recompute distinct chapter counts locally so cards stay accurate
+                    mapped.map { it.mangaId }.distinct().forEach { mid ->
+                        runCatching {
+                            val count = chapterDao.countForManga(mid)
+                            val latestAt = chapterDao.latestPublishedAtForManga(mid) ?: System.currentTimeMillis()
+                            mangaDao.updateChapterStats(mid, count, latestAt)
+                        }
+                    }
                 }
+            }.onFailure { err ->
+                Log.w("MangaRepository", "Failed to sync approved chapters from Supabase: ${err.message}")
             }
-        }.onFailure { err ->
-            Log.w("MangaRepository", "Failed to sync approved chapters from Supabase: ${err.message}")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("MangaRepository", "Failed to parse/save chapters safely: ${t.message}")
         }
     }
 
@@ -301,150 +396,188 @@ class MangaRepository(
         chapterDao.observeMangaIdsWithLanguage(language.trim().lowercase()).map { it.toSet() }
 
     private suspend fun syncUserDataFromSupabase(session: StoredSession) {
-        fetchAndApplyOwnProfile(session)
-        supabase.getTable(
-            "favorites",
-            mapOf("select" to "*", "user_id" to "eq.${session.userId}"),
-            session.accessToken
-        ).onSuccess { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                activityDao.upsertFavorite(
-                    FavoriteEntity(
-                        userId = session.userId,
-                        mangaId = o.optString("manga_id"),
-                        isFavorite = true,
-                        isFollowing = o.optBoolean("is_following", true),
-                        createdAt = parseIsoMillis(o.optString("created_at"))
-                    )
-                )
-            }
-        }
-        supabase.getTable(
-            "notifications",
-            mapOf("select" to "*", "user_id" to "eq.${session.userId}", "order" to "created_at.desc"),
-            session.accessToken
-        ).onSuccess { arr ->
-            val list = buildList {
+        runCatching { fetchAndApplyOwnProfile(session) }
+            .onFailure { Log.w("MangaRepository", "Own profile sync skipped: ${it.message}") }
+        runCatching {
+            supabase.getTable(
+                "favorites",
+                mapOf("select" to "*", "user_id" to "eq.${session.userId}"),
+                session.accessToken
+            ).onSuccess { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        NotificationEntity(
-                            id = o.optString("id"),
-                            userId = session.userId,
-                            mangaId = o.optString("manga_id").ifBlank { null },
-                            chapterId = o.optString("chapter_id").ifBlank { null },
-                            title = o.optString("title"),
-                            body = o.optString("body"),
-                            isRead = o.optBoolean("is_read", false),
-                            createdAt = parseIsoMillis(o.optString("created_at"))
+                    val mangaId = SafeJson.string(o, "manga_id")
+                    if (mangaId.isBlank()) continue
+                    runCatching {
+                        activityDao.upsertFavorite(
+                            FavoriteEntity(
+                                userId = session.userId,
+                                mangaId = mangaId,
+                                isFavorite = true,
+                                isFollowing = SafeJson.bool(o, "is_following", true),
+                                createdAt = parseIsoMillis(SafeJson.string(o, "created_at"))
+                            )
                         )
-                    )
+                    }
                 }
             }
-            if (list.isNotEmpty()) activityDao.upsertNotifications(list)
+        }
+        runCatching {
+            supabase.getTable(
+                "notifications",
+                mapOf("select" to "*", "user_id" to "eq.${session.userId}", "order" to "created_at.desc"),
+                session.accessToken
+            ).onSuccess { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = SafeJson.string(o, "id")
+                        if (id.isBlank()) continue
+                        add(
+                            NotificationEntity(
+                                id = id,
+                                userId = session.userId,
+                                mangaId = SafeJson.nullableString(o, "manga_id"),
+                                chapterId = SafeJson.nullableString(o, "chapter_id"),
+                                title = SafeJson.string(o, "title"),
+                                body = SafeJson.string(o, "body"),
+                                isRead = SafeJson.bool(o, "is_read", false),
+                                createdAt = parseIsoMillis(SafeJson.string(o, "created_at"))
+                            )
+                        )
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    runCatching { activityDao.upsertNotifications(list) }
+                }
+            }
         }
     }
 
     private suspend fun syncAdminDataFromSupabase(accessToken: String) {
-        supabase.getTable("sources", mapOf("select" to "*"), accessToken).onSuccess { arr ->
-            val list = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        SourceEntity(
-                            id = o.optString("id"),
-                            name = o.optString("name"),
-                            baseUrl = o.optString("base_url"),
-                            adapterType = o.optString("adapter_type", "custom_json"),
-                            apiEndpoint = o.optString("api_endpoint"),
-                            authHeaderName = o.optString("auth_header_name"),
-                            scheduleHours = o.optInt("schedule_hours", 24),
-                            termsConfirmed = o.optBoolean("terms_confirmed", false),
-                            enabled = o.optBoolean("enabled", true),
-                            lastStatus = o.optString("last_status", "idle"),
-                            lastLatencyMs = if (o.isNull("last_latency_ms")) null else o.optInt("last_latency_ms"),
-                            lastError = o.optString("last_error").ifBlank { null }
+        runCatching {
+            supabase.getTable("sources", mapOf("select" to "*"), accessToken).onSuccess { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = SafeJson.string(o, "id")
+                        if (id.isBlank()) continue
+                        add(
+                            SourceEntity(
+                                id = id,
+                                name = SafeJson.string(o, "name"),
+                                baseUrl = SafeJson.string(o, "base_url"),
+                                adapterType = SafeJson.string(o, "adapter_type", "custom_json"),
+                                apiEndpoint = SafeJson.string(o, "api_endpoint"),
+                                authHeaderName = SafeJson.string(o, "auth_header_name"),
+                                scheduleHours = SafeJson.int(o, "schedule_hours", 24).coerceAtLeast(1),
+                                termsConfirmed = SafeJson.bool(o, "terms_confirmed", false),
+                                enabled = SafeJson.bool(o, "enabled", true),
+                                lastStatus = SafeJson.string(o, "last_status", "idle"),
+                                lastLatencyMs = if (o.isNull("last_latency_ms")) null else SafeJson.int(o, "last_latency_ms"),
+                                lastError = SafeJson.nullableString(o, "last_error")
+                            )
                         )
-                    )
+                    }
                 }
+                if (list.isNotEmpty()) runCatching { adminDao.upsertSources(list) }
             }
-            if (list.isNotEmpty()) adminDao.upsertSources(list)
         }
-        supabase.getTable("pending_content", mapOf("select" to "*", "order" to "created_at.desc"), accessToken)
-            .onSuccess { arr ->
-                val list = buildList {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val pagesArr = o.optJSONArray("page_urls") ?: JSONArray()
-                        val pageList = buildList {
-                            for (p in 0 until pagesArr.length()) add(pagesArr.optString(p))
+        runCatching {
+            supabase.getTable("pending_content", mapOf("select" to "*", "order" to "created_at.desc"), accessToken)
+                .onSuccess { arr ->
+                    val seenSrcExt = mutableSetOf<String>()
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = SafeJson.string(o, "id")
+                            if (id.isBlank()) continue
+                            val srcId = SafeJson.nullableString(o, "source_id")
+                            val extId = SafeJson.string(o, "external_id")
+                            if (!srcId.isNullOrBlank() && extId.isNotBlank()) {
+                                if (!seenSrcExt.add("$srcId::$extId")) continue
+                            }
+                            val pagesArr = o.optJSONArray("page_urls") ?: JSONArray()
+                            val pageList = buildList {
+                                for (p in 0 until pagesArr.length()) {
+                                    val url = SafeJson.safeImageUrl(pagesArr.optString(p))
+                                    if (url.isNotBlank()) add(url)
+                                }
+                            }
+                            add(
+                                PendingContentEntity(
+                                    id = id,
+                                    sourceId = srcId,
+                                    jobId = SafeJson.nullableString(o, "job_id"),
+                                    externalId = extId,
+                                    contentType = SafeJson.string(o, "content_type", "manga"),
+                                    title = SafeJson.string(o, "title"),
+                                    description = SafeJson.string(o, "description"),
+                                    coverUrl = SafeJson.safeImageUrl(SafeJson.string(o, "cover_url")),
+                                    author = SafeJson.string(o, "author"),
+                                    artist = SafeJson.string(o, "artist"),
+                                    categoriesText = SafeJson.string(o, "categories_text"),
+                                    licenseNote = SafeJson.string(o, "license_note"),
+                                    pageUrlsCsv = pageList.joinToString("\n"),
+                                    status = SafeJson.string(o, "status", "pending"),
+                                    rejectionReason = SafeJson.nullableString(o, "rejection_reason"),
+                                    publishedMangaId = SafeJson.nullableString(o, "published_manga_id"),
+                                    createdAt = parseIsoMillis(SafeJson.string(o, "created_at"))
+                                )
+                            )
                         }
-                        add(
-                            PendingContentEntity(
-                                id = o.optString("id"),
-                                sourceId = o.optString("source_id").ifBlank { null },
-                                jobId = o.optString("job_id").ifBlank { null },
-                                externalId = o.optString("external_id"),
-                                contentType = o.optString("content_type", "manga"),
-                                title = o.optString("title"),
-                                description = o.optString("description"),
-                                coverUrl = o.optString("cover_url"),
-                                author = o.optString("author"),
-                                artist = o.optString("artist"),
-                                categoriesText = o.optString("categories_text"),
-                                licenseNote = o.optString("license_note"),
-                                pageUrlsCsv = pageList.joinToString("\n"),
-                                status = o.optString("status", "pending"),
-                                rejectionReason = o.optString("rejection_reason").ifBlank { null },
-                                publishedMangaId = o.optString("published_manga_id").ifBlank { null },
-                                createdAt = parseIsoMillis(o.optString("created_at"))
-                            )
-                        )
                     }
+                    if (list.isNotEmpty()) runCatching { adminDao.upsertPendingAll(list) }
                 }
-                if (list.isNotEmpty()) adminDao.upsertPendingAll(list)
-            }
-        supabase.getTable("import_jobs", mapOf("select" to "*", "order" to "started_at.desc", "limit" to "50"), accessToken)
-            .onSuccess { arr ->
+        }
+        runCatching {
+            supabase.getTable("import_jobs", mapOf("select" to "*", "order" to "started_at.desc", "limit" to "50"), accessToken)
+                .onSuccess { arr ->
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = SafeJson.string(o, "id")
+                            if (id.isBlank()) continue
+                            add(
+                                ImportJobEntity(
+                                    id = id,
+                                    sourceId = SafeJson.nullableString(o, "source_id"),
+                                    status = SafeJson.string(o, "status", "completed"),
+                                    itemsFetched = SafeJson.int(o, "items_fetched", 0),
+                                    itemsQueued = SafeJson.int(o, "items_queued", 0),
+                                    duplicatesSkipped = SafeJson.int(o, "duplicates_skipped", 0),
+                                    errorMessage = SafeJson.nullableString(o, "error_message"),
+                                    startedAt = parseIsoMillis(SafeJson.string(o, "started_at")),
+                                    finishedAt = if (o.isNull("finished_at")) null else parseIsoMillis(SafeJson.string(o, "finished_at"))
+                                )
+                            )
+                        }
+                    }
+                    if (list.isNotEmpty()) runCatching { adminDao.upsertImportJobs(list) }
+                }
+        }
+        runCatching {
+            supabase.getTable("profiles", mapOf("select" to "*"), accessToken).onSuccess { arr ->
                 val list = buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
+                        val id = SafeJson.string(o, "id")
+                        if (id.isBlank()) continue
                         add(
-                            ImportJobEntity(
-                                id = o.optString("id"),
-                                sourceId = o.optString("source_id").ifBlank { null },
-                                status = o.optString("status", "completed"),
-                                itemsFetched = o.optInt("items_fetched", 0),
-                                itemsQueued = o.optInt("items_queued", 0),
-                                duplicatesSkipped = o.optInt("duplicates_skipped", 0),
-                                errorMessage = o.optString("error_message").ifBlank { null },
-                                startedAt = parseIsoMillis(o.optString("started_at")),
-                                finishedAt = if (o.isNull("finished_at")) null else parseIsoMillis(o.optString("finished_at"))
+                            ProfileEntity(
+                                id = id,
+                                username = SafeJson.string(o, "username"),
+                                displayName = SafeJson.string(o, "display_name"),
+                                avatarUrl = SafeJson.safeImageUrl(SafeJson.string(o, "avatar_url")),
+                                bio = SafeJson.string(o, "bio"),
+                                preferredLanguage = SafeJson.string(o, "preferred_language", "ar"),
+                                readingDirection = SafeJson.string(o, "reading_direction", "vertical")
                             )
                         )
                     }
                 }
-                if (list.isNotEmpty()) adminDao.upsertImportJobs(list)
+                if (list.isNotEmpty()) runCatching { adminDao.upsertProfiles(list) }
             }
-        supabase.getTable("profiles", mapOf("select" to "*"), accessToken).onSuccess { arr ->
-            val list = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        ProfileEntity(
-                            id = o.optString("id"),
-                            username = o.optString("username"),
-                            displayName = o.optString("display_name"),
-                            avatarUrl = o.optString("avatar_url"),
-                            bio = o.optString("bio"),
-                            preferredLanguage = o.optString("preferred_language", "ar"),
-                            readingDirection = o.optString("reading_direction", "vertical")
-                        )
-                    )
-                }
-            }
-            if (list.isNotEmpty()) adminDao.upsertProfiles(list)
         }
     }
 
@@ -787,14 +920,16 @@ class MangaRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        preferences.markChapterRead(userId, chapterId)
         val session = preferences.getSessionSnapshot()
         if (session.isSignedIn && SupabaseConfig.isConfigured) {
+            val remoteChapterId = toRemoteUuid(chapterId, null)
             supabase.upsertRow(
                 "reading_history",
                 JSONObject()
                     .put("user_id", session.userId)
                     .put("manga_id", mangaId)
-                    .put("chapter_id", chapterId)
+                    .put("chapter_id", remoteChapterId)
                     .put("last_page", safePage)
                     .put("total_pages", safeTotal)
                     .put("progress_percent", pct),
@@ -1270,11 +1405,11 @@ class MangaRepository(
         if (externalId.isBlank() || !isMangaDexSource(sourceId)) {
             return@withContext Result.success(0)
         }
-        val fetched = importer.mangaDexClient.fetchChapters(
+        val fetched = importer.mangaDexClient.fetchAllChapters(
             mangaExternalId = externalId,
             translatedLanguages = if (arabicOnly) listOf("ar") else listOf("ar", "en"),
-            limit = 100,
-            arabicOnly = arabicOnly
+            arabicOnly = arabicOnly,
+            maxChapters = 400
         ).getOrElse { err ->
             return@withContext Result.failure(err)
         }
@@ -1383,6 +1518,20 @@ class MangaRepository(
             pages
         }
     }
+
+    /**
+     * Loads pages for a specific chapter without mutating global reader error/loading state.
+     */
+    suspend fun loadChapterPages(
+        chapterId: String,
+        forceRefresh: Boolean = false
+    ): Result<List<ChapterPageEntity>> = ensureChapterPagesLoaded(chapterId, forceRefresh)
+
+    /**
+     * Silently prefetches chapter pages in the background so continuous scrolling stays seamless.
+     */
+    suspend fun prefetchChapterPages(chapterId: String): Result<List<ChapterPageEntity>> =
+        ensureChapterPagesLoaded(chapterId, forceRefresh = false)
 
     private suspend fun isMangaDexSource(sourceId: String): Boolean {
         if (sourceId.isBlank()) return false
@@ -1557,36 +1706,36 @@ class MangaRepository(
     suspend fun deletePending(id: String) = adminDao.deletePendingById(id)
 
     private fun JSONObject.toMangaEntity(): MangaEntity {
-        val origLang = optString("original_language")
-        val rawCountry = optString("origin_country")
+        val origLang = SafeJson.string(this, "original_language")
+        val rawCountry = SafeJson.string(this, "origin_country")
         val resolvedCountry = rawCountry.ifBlank {
             com.example.data.importer.MangaDexClient.mapLanguageToCountry(origLang)
         }
         return MangaEntity(
-            id = optString("id"),
-            title = optString("title"),
-            titleAlt = optString("title_alt"),
-            description = optString("description"),
-            coverUrl = optString("cover_url"),
-            bannerUrl = optString("banner_url"),
-            author = optString("author"),
-            artist = optString("artist"),
-            status = optString("status", "ongoing"),
-            contentType = optString("content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
+            id = SafeJson.string(this, "id"),
+            title = SafeJson.string(this, "title"),
+            titleAlt = SafeJson.string(this, "title_alt"),
+            description = SafeJson.string(this, "description"),
+            coverUrl = SafeJson.safeImageUrl(SafeJson.string(this, "cover_url")),
+            bannerUrl = SafeJson.safeImageUrl(SafeJson.string(this, "banner_url")),
+            author = SafeJson.string(this, "author"),
+            artist = SafeJson.string(this, "artist"),
+            status = SafeJson.string(this, "status", "ongoing"),
+            contentType = SafeJson.string(this, "content_type", "manga").lowercase().let { if (it == "novel") "novel" else "manga" },
             originCountry = resolvedCountry,
             originalLanguage = origLang,
-            approvalStatus = optString("approval_status", "approved"),
-            isFeatured = optBoolean("is_featured", false),
-            ratingAvg = optDouble("rating_avg", 0.0).toFloat(),
-            ratingCount = optInt("rating_count", 0),
-            viewsCount = optLong("views_count", 0),
-            chaptersCount = optInt("chapters_count", 0),
-            sourceId = optString("source_id").ifBlank { null },
-            externalId = optString("external_id").ifBlank { null },
-            licenseNote = optString("license_note"),
-            lastChapterAt = parseIsoMillis(optString("last_chapter_at")),
-            updatedAt = parseIsoMillis(optString("updated_at")),
-            createdAt = parseIsoMillis(optString("created_at"))
+            approvalStatus = SafeJson.string(this, "approval_status", "approved"),
+            isFeatured = SafeJson.bool(this, "is_featured", false),
+            ratingAvg = SafeJson.float(this, "rating_avg", 0f).coerceIn(0f, 5f),
+            ratingCount = SafeJson.int(this, "rating_count", 0).coerceAtLeast(0),
+            viewsCount = SafeJson.long(this, "views_count", 0L).coerceAtLeast(0L),
+            chaptersCount = SafeJson.int(this, "chapters_count", 0).coerceAtLeast(0),
+            sourceId = SafeJson.nullableString(this, "source_id"),
+            externalId = SafeJson.nullableString(this, "external_id"),
+            licenseNote = SafeJson.string(this, "license_note"),
+            lastChapterAt = parseIsoMillis(SafeJson.string(this, "last_chapter_at")),
+            updatedAt = parseIsoMillis(SafeJson.string(this, "updated_at")),
+            createdAt = parseIsoMillis(SafeJson.string(this, "created_at"))
         )
     }
 
@@ -1652,8 +1801,6 @@ class MangaRepository(
         // MangaDex @Home image server tokens expire after ~15 minutes; refresh after 12 minutes
         const val MANGADEX_AT_HOME_TTL_MS = 12 * 60_000L
 
-        fun formatChapterNumber(num: Double): String {
-            return if (num % 1.0 == 0.0) num.toInt().toString() else num.toString()
-        }
+        fun formatChapterNumber(num: Double): String = ChapterOrdering.formatNumber(num)
     }
 }

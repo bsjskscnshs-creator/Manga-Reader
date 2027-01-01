@@ -201,7 +201,14 @@ data class AppStrings(
     val arabicOnlyImportLabel: String,
     val noArabicChaptersSyncMsg: String,
     val originalTitleLabel: String,
-    val remoteSyncWarning: String
+    val remoteSyncWarning: String,
+    val sortOldestFirst: String,
+    val sortNewestFirst: String,
+    val chapterReadBadge: String,
+    val endOfChapterLabel: String,
+    val nextChapterBanner: String,
+    val endOfSeriesLabel: String,
+    val startFromFirstChapter: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -383,7 +390,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         arabicOnlyImportLabel = "العربية فقط (أعمال وفصول عربية)",
         noArabicChaptersSyncMsg = "لا تتوفر فصول عربية لهذا العمل على MangaDex حالياً.",
         originalTitleLabel = "العنوان الأصلي / البديل",
-        remoteSyncWarning = "حُفظ محلياً، لكن تعذرت المزامنة مع Supabase: "
+        remoteSyncWarning = "حُفظ محلياً، لكن تعذرت المزامنة مع Supabase: ",
+        sortOldestFirst = "الأقدم أولاً",
+        sortNewestFirst = "الأحدث أولاً",
+        chapterReadBadge = "مقروء",
+        endOfChapterLabel = "نهاية الفصل",
+        nextChapterBanner = "الفصل التالي",
+        endOfSeriesLabel = "وصلت إلى آخر فصل متوفر حالياً",
+        startFromFirstChapter = "ابدأ من الفصل"
     )
 
     AppLanguage.EN -> AppStrings(
@@ -564,7 +578,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         arabicOnlyImportLabel = "Arabic only (works & chapters)",
         noArabicChaptersSyncMsg = "No Arabic chapters available on MangaDex for this title.",
         originalTitleLabel = "Original / Alt Title",
-        remoteSyncWarning = "Saved locally, but Supabase sync failed: "
+        remoteSyncWarning = "Saved locally, but Supabase sync failed: ",
+        sortOldestFirst = "Oldest first",
+        sortNewestFirst = "Newest first",
+        chapterReadBadge = "Read",
+        endOfChapterLabel = "End of Chapter",
+        nextChapterBanner = "Next Chapter",
+        endOfSeriesLabel = "You've reached the latest available chapter",
+        startFromFirstChapter = "Start Chapter"
     )
 
     AppLanguage.FR -> AppStrings(
@@ -745,7 +766,14 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         arabicOnlyImportLabel = "Arabe uniquement (œuvres et chapitres)",
         noArabicChaptersSyncMsg = "Aucun chapitre arabe disponible sur MangaDex.",
         originalTitleLabel = "Titre original / alternatif",
-        remoteSyncWarning = "Enregistré localement, échec sync Supabase : "
+        remoteSyncWarning = "Enregistré localement, échec sync Supabase : ",
+        sortOldestFirst = "Plus anciens",
+        sortNewestFirst = "Plus récents",
+        chapterReadBadge = "Lu",
+        endOfChapterLabel = "Fin du chapitre",
+        nextChapterBanner = "Chapitre suivant",
+        endOfSeriesLabel = "Dernier chapitre disponible atteint",
+        startFromFirstChapter = "Lire chapitre"
     )
 }
 

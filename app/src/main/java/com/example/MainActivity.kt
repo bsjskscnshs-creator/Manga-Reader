@@ -59,11 +59,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.core.CrashReporter
 import com.example.core.GoogleSignInHelper
 import com.example.core.LocalAppStrings
 import com.example.core.SupabaseConfig
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.ErrorFallbackScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MangaDetailScreen
@@ -118,13 +120,28 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(oauthUri) {
                 val uri = oauthUri
                 if (uri != null) {
-                    viewModel.handleOAuthCallbackUri(uri)
+                    runCatching { viewModel.handleOAuthCallbackUri(uri) }
+                        .onFailure { CrashReporter.record(it, source = "oauth_callback", isFatal = false) }
                     pendingOAuthUri.value = null
                 }
             }
 
+            val crashReport by CrashReporter.activeReport.collectAsStateWithLifecycle()
+
             MyMangaTheme(language = language) {
-                MyMangaAppRoot(viewModel = viewModel)
+                val activeCrash = crashReport
+                if (activeCrash != null) {
+                    ErrorFallbackScreen(
+                        report = activeCrash,
+                        onRetry = {
+                            CrashReporter.clear()
+                            viewModel.checkConnection()
+                        },
+                        onDismiss = { CrashReporter.clear() }
+                    )
+                } else {
+                    MyMangaAppRoot(viewModel = viewModel)
+                }
             }
         }
     }
@@ -176,6 +193,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val importJobs by viewModel.importJobs.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
     val totalChapters by viewModel.totalChaptersCount.collectAsStateWithLifecycle()
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
     val profilesCount by viewModel.profilesCount.collectAsStateWithLifecycle()
     val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle()
     val openReportsCount by viewModel.openReportsCount.collectAsStateWithLifecycle()
@@ -321,7 +339,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                     viewModel.selectOriginCountryFilter(origin)
                                     navigateTab(Routes.LIBRARY)
                                 },
-                                onOpenAdminSources = { navigateTab(Routes.admin(3)) }
+                                onOpenAdminSources = { navigateTab(Routes.admin(3)) },
+                                chapterCounts = chapterCounts
                             )
                         }
 
@@ -343,7 +362,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 onSortSelect = viewModel::selectSort,
                                 onLoadMore = viewModel::loadMoreLibrary,
                                 onOpenManga = { navController.navigate(Routes.detail(it)) },
-                                onOpenAdminSources = { navigateTab(Routes.admin(3)) }
+                                onOpenAdminSources = { navigateTab(Routes.admin(3)) },
+                                chapterCounts = chapterCounts
                             )
                         }
 
@@ -357,7 +377,8 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 onOpenReader = { mId, cId, p -> navController.navigate(Routes.reader(mId, cId, p)) },
                                 onClearHistory = viewModel::clearHistory,
                                 onMarkNotificationRead = viewModel::markNotificationRead,
-                                onMarkAllRead = viewModel::markAllNotificationsRead
+                                onMarkAllRead = viewModel::markAllNotificationsRead,
+                                chapterCounts = chapterCounts
                             )
                         }
 

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppLanguage
+import com.example.core.CrashReporter
 import com.example.core.GoogleAuthConfig
 import com.example.core.GoogleCredentialResult
 import com.example.core.GoogleSignInHelper
@@ -31,6 +32,8 @@ import com.example.data.importer.MangaDexTag
 import com.example.data.remote.AuthSettingsStatus
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -78,6 +81,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     val mangaIdsWithArabicChapters: StateFlow<Set<String>> = repository.observeMangaIdsWithLanguage("ar")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val chapterCountsByManga: StateFlow<Map<String, Int>> = repository.observeChapterCountsByManga()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val chapterSortAscending: StateFlow<Boolean> = repository.preferences.chapterSortAscending
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val arabicOnlyPreference: StateFlow<Boolean> = repository.preferences.arabicOnlyFilter
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -177,20 +186,40 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         .flatMapLatest { repository.observeNotifications(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val readChapterIds: StateFlow<Set<String>> = activeUserId
+        .flatMapLatest { repository.observeReadChapterIds(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val syncExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("MainViewModel", "Caught coroutine error safely: ${throwable.message}", throwable)
+        _isSessionLoaded.value = true
+        _isBusy.value = false
+        _isRefreshing.value = false
+        CrashReporter.record(throwable, source = "viewmodel_coroutine", isFatal = false, persist = false)
+    }
+
     init {
-        viewModelScope.launch {
-            // Wait for DataStore to emit the persisted session before rendering guest vs signed-in UI
-            repository.preferences.session.first()
-            val savedArabicOnly = repository.preferences.arabicOnlyFilter.first()
-            _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = savedArabicOnly)
-            _isSessionLoaded.value = true
-            repository.ensureDefaultCategories()
-            repository.checkSupabaseAndSync()
+        viewModelScope.launch(syncExceptionHandler) {
+            try {
+                // Wait for DataStore to emit the persisted session before rendering guest vs signed-in UI
+                repository.preferences.session.first()
+                val savedArabicOnly = repository.preferences.arabicOnlyFilter.first()
+                _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = savedArabicOnly)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("MainViewModel", "Preferences read warning: ${t.message}")
+            } finally {
+                _isSessionLoaded.value = true
+            }
+            runCatching { repository.ensureDefaultCategories() }
+            runCatching { repository.checkSupabaseAndSync() }
             // Periodic background sync check every 15 minutes while app is alive
             while (isActive) {
                 delay(15 * 60_000L)
-                repository.checkSupabaseAndSync()
-                repository.syncEnabledSources(respectSchedule = true)
+                runCatching { repository.checkSupabaseAndSync() }
+                runCatching { repository.syncEnabledSources(respectSchedule = true) }
             }
         }
     }
@@ -220,31 +249,34 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun checkConnection() {
         if (_isBusy.value) return
-        viewModelScope.launch {
+        viewModelScope.launch(syncExceptionHandler) {
             _isBusy.value = true
-            val ping = repository.checkSupabaseAndSync()
-            val settings = repository.authSettingsStatus.value
-            if (ping.ok || ping.isPermissionDenied) {
-                // Supabase Auth settings & API key are confirmed valid — clear any stale missing-key warnings.
-                val err = _authError.value.orEmpty()
-                if (err.contains("SUPABASE_ANON_KEY") || err.contains("غير مضاف")) {
-                    _authError.value = null
+            try {
+                val ping = repository.checkSupabaseAndSync()
+                val settings = repository.authSettingsStatus.value
+                if (ping.ok || ping.isPermissionDenied) {
+                    // Supabase Auth settings & API key are confirmed valid — clear any stale missing-key warnings.
+                    val err = _authError.value.orEmpty()
+                    if (err.contains("SUPABASE_ANON_KEY") || err.contains("غير مضاف")) {
+                        _authError.value = null
+                    }
                 }
-            }
-            if (settings.checked && settings.reachable && settings.googleEnabled) {
-                val info = _authInfoMessage.value.orEmpty()
-                if (info.contains("غير مفعّل")) {
-                    _authInfoMessage.value = null
+                if (settings.checked && settings.reachable && settings.googleEnabled) {
+                    val info = _authInfoMessage.value.orEmpty()
+                    if (info.contains("غير مفعّل")) {
+                        _authInfoMessage.value = null
+                    }
                 }
-            }
-            _isBusy.value = false
-            _uiMessage.value = when {
-                ping.ok && settings.googleEnabled -> "✓ ${ping.message} · البريد وGoogle مفعّلان"
-                ping.ok && settings.checked && settings.reachable && !settings.googleEnabled ->
-                    "✓ ${ping.message} · البريد مفعّل (مزوّد Google غير مفعّل بعد)"
-                ping.isPermissionDenied -> ping.message
-                !ping.ok -> ping.message
-                else -> ping.message
+                _uiMessage.value = when {
+                    ping.ok && settings.googleEnabled -> "✓ ${ping.message} · البريد وGoogle مفعّلان"
+                    ping.ok && settings.checked && settings.reachable && !settings.googleEnabled ->
+                        "✓ ${ping.message} · البريد مفعّل (مزوّد Google غير مفعّل بعد)"
+                    ping.isPermissionDenied -> ping.message
+                    !ping.ok -> ping.message
+                    else -> ping.message
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -294,6 +326,14 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     fun selectArabicOnlyFilter(enabled: Boolean) {
         _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = enabled, pageLimit = 20)
         viewModelScope.launch { repository.preferences.setArabicOnlyFilter(enabled) }
+    }
+
+    fun setChapterSortAscending(ascending: Boolean) {
+        viewModelScope.launch { repository.preferences.setChapterSortAscending(ascending) }
+    }
+
+    fun markChapterRead(chapterId: String) {
+        viewModelScope.launch { repository.markChapterRead(currentUserId(), chapterId) }
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -803,6 +843,18 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                     _pagesError.value = err.message ?: "Failed to load chapter pages"
                 }
             _isLoadingPages.value = false
+        }
+    }
+
+    suspend fun fetchChapterPagesForReader(
+        chapterId: String,
+        forceRefresh: Boolean = false
+    ): Result<List<ChapterPageEntity>> = repository.loadChapterPages(chapterId, forceRefresh)
+
+    fun prefetchChapterPages(chapterId: String) {
+        if (chapterId.isBlank()) return
+        viewModelScope.launch {
+            repository.prefetchChapterPages(chapterId)
         }
     }
 

@@ -322,7 +322,8 @@ class MangaDexImporterTest {
             val jpManga = db.mangaDao().findBySourceExternal(SourceImporterEngine.MANGADEX_SOURCE_ID, "jp-manga-001")!!
             assertEquals("JP", jpManga.originCountry)
             assertEquals("النصل الأزرق", jpManga.title)
-            assertEquals(2, jpManga.chaptersCount)
+            // AR Ch.1 and EN Ch.1 share chapterNumber 1.0, so distinct count is 1
+            assertEquals(1, jpManga.chaptersCount)
             assertTrue(jpManga.titleAlt.contains("Blue Blade"))
 
             // 4. First chapter open fetches @Home pages dynamically and caches them

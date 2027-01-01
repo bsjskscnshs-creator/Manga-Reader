@@ -56,8 +56,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.AppLanguage
+import com.example.core.ChapterOrdering
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
+import com.example.core.SafeJson
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
@@ -95,7 +97,8 @@ fun HomeScreen(
     onOpenReader: (String, String, Int) -> Unit,
     onOpenLibraryWithCategory: (String?) -> Unit,
     onOpenLibraryWithOrigin: (String?) -> Unit = {},
-    onOpenAdminSources: () -> Unit
+    onOpenAdminSources: () -> Unit,
+    chapterCounts: Map<String, Int> = emptyMap()
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -165,9 +168,11 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .aspectRatio(16f / 10f)
                 ) {
+                    val heroImageModel: Any = SafeJson.safeImageUrl(featured?.bannerUrl)
+                        .ifBlank { SafeJson.safeImageUrl(featured?.coverUrl) }
+                        .ifBlank { R.drawable.img_hero_banner }
                     AsyncImage(
-                        model = featured?.bannerUrl?.ifBlank { featured.coverUrl }?.ifBlank { R.drawable.img_hero_banner }
-                            ?: R.drawable.img_hero_banner,
+                        model = heroImageModel,
                         contentDescription = stringResource(R.string.cd_hero_banner),
                         placeholder = previewBanner,
                         error = previewBanner,
@@ -313,11 +318,12 @@ fun HomeScreen(
                         onAction = { onOpenLibraryWithCategory(null) },
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
+                    val safeCategories = remember(categories) { categories.distinctBy { it.id } }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(categories, key = { it.id }) { cat ->
+                        items(safeCategories, key = { it.id }) { cat ->
                             val label = when (language) {
                                 AppLanguage.AR -> cat.nameAr
                                 AppLanguage.EN -> cat.nameEn
@@ -353,12 +359,14 @@ fun HomeScreen(
                         title = strings.sectionContinueReading,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
+                    val safeActiveHistory = remember(activeHistory) { activeHistory.distinctBy { it.mangaId } }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(activeHistory, key = { it.mangaId }) { hist ->
+                        items(safeActiveHistory, key = { it.mangaId }) { hist ->
                             val manga = mangaById[hist.mangaId] ?: return@items
+                            val safeProgress = if (hist.progressPercent.isFinite()) hist.progressPercent.coerceIn(0f, 1f) else 0f
                             Card(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = CardDefaults.cardColors(containerColor = ElevatedObsidian),
@@ -366,7 +374,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .width(240.dp)
                                     .clickable {
-                                        onOpenReader(hist.mangaId, hist.chapterId, hist.lastPage)
+                                        onOpenReader(hist.mangaId, hist.chapterId, hist.lastPage.coerceAtLeast(1))
                                     }
                                     .testTag("continue_card_${hist.mangaId}")
                             ) {
@@ -376,7 +384,7 @@ fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     AsyncImage(
-                                        model = manga.coverUrl.ifBlank { null },
+                                        model = SafeJson.safeImageUrl(manga.coverUrl).ifBlank { null },
                                         contentDescription = manga.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -392,12 +400,12 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${strings.chapters} ${MangaRepository.formatChapterNumber(hist.chapterNumber)} · ${strings.pageLabel} ${hist.lastPage}/${hist.totalPages}",
+                                            text = "${strings.chapters} ${MangaRepository.formatChapterNumber(hist.chapterNumber)} · ${strings.pageLabel} ${hist.lastPage}/${hist.totalPages.coerceAtLeast(1)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = AuroraCyan
                                         )
                                         LinearProgressIndicator(
-                                            progress = { hist.progressPercent.coerceIn(0f, 1f) },
+                                            progress = { safeProgress },
                                             color = ElectricViolet,
                                             trackColor = HairlineSlate,
                                             modifier = Modifier
@@ -450,6 +458,7 @@ fun HomeScreen(
                 MangaCarouselSection(
                     title = strings.sectionLatest,
                     items = latest,
+                    chapterCounts = chapterCounts,
                     onSeeAll = { onOpenLibraryWithCategory(null) },
                     onOpenManga = onOpenManga
                 )
@@ -461,6 +470,7 @@ fun HomeScreen(
                 MangaCarouselSection(
                     title = strings.sectionMostRead,
                     items = mostRead,
+                    chapterCounts = chapterCounts,
                     onSeeAll = { onOpenLibraryWithCategory(null) },
                     onOpenManga = onOpenManga
                 )
@@ -472,6 +482,7 @@ fun HomeScreen(
                 MangaCarouselSection(
                     title = strings.sectionTopRated,
                     items = topRated,
+                    chapterCounts = chapterCounts,
                     onSeeAll = { onOpenLibraryWithCategory(null) },
                     onOpenManga = onOpenManga
                 )
@@ -483,6 +494,7 @@ fun HomeScreen(
                 MangaCarouselSection(
                     title = strings.sectionOngoing,
                     items = ongoing,
+                    chapterCounts = chapterCounts,
                     onSeeAll = { onOpenLibraryWithCategory(null) },
                     onOpenManga = onOpenManga
                 )
@@ -494,6 +506,7 @@ fun HomeScreen(
                 MangaCarouselSection(
                     title = strings.sectionCompleted,
                     items = completed,
+                    chapterCounts = chapterCounts,
                     onSeeAll = { onOpenLibraryWithCategory(null) },
                     onOpenManga = onOpenManga
                 )
@@ -566,6 +579,7 @@ fun HomeScreen(
 private fun MangaCarouselSection(
     title: String,
     items: List<MangaEntity>,
+    chapterCounts: Map<String, Int> = emptyMap(),
     onSeeAll: () -> Unit,
     onOpenManga: (String) -> Unit
 ) {
@@ -577,13 +591,15 @@ private fun MangaCarouselSection(
             onAction = onSeeAll,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
+        val safeItems = remember(items) { items.distinctBy { it.id } }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(items, key = { "${title}_${it.id}" }) { manga ->
+            items(safeItems, key = { "${title}_${it.id}" }) { manga ->
                 MangaCoverCard(
                     manga = manga,
+                    chapterCountOverride = ChapterOrdering.effectiveCount(manga.chaptersCount, chapterCounts, manga.id),
                     onClick = { onOpenManga(manga.id) },
                     modifier = Modifier.width(148.dp)
                 )

@@ -72,7 +72,8 @@ fun MyListScreen(
     onOpenReader: (String, String, Int) -> Unit,
     onClearHistory: () -> Unit,
     onMarkNotificationRead: (String) -> Unit,
-    onMarkAllRead: () -> Unit
+    onMarkAllRead: () -> Unit,
+    chapterCounts: Map<String, Int> = emptyMap()
 ) {
     val strings = LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -129,7 +130,11 @@ fun MyListScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(favManga, key = { it.id }) { m ->
-                            MangaCoverCard(manga = m, onClick = { onOpenManga(m.id) })
+                            MangaCoverCard(
+                                manga = m,
+                                chapterCountOverride = com.example.core.ChapterOrdering.effectiveCount(m.chaptersCount, chapterCounts, m.id),
+                                onClick = { onOpenManga(m.id) }
+                            )
                         }
                     }
                 }
@@ -152,7 +157,11 @@ fun MyListScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(followedManga, key = { it.id }) { m ->
-                            MangaCoverCard(manga = m, onClick = { onOpenManga(m.id) })
+                            MangaCoverCard(
+                                manga = m,
+                                chapterCountOverride = com.example.core.ChapterOrdering.effectiveCount(m.chaptersCount, chapterCounts, m.id),
+                                onClick = { onOpenManga(m.id) }
+                            )
                         }
                     }
                 }
