@@ -148,7 +148,9 @@ fun HomeScreen(
                         color = AuroraCyan
                     )
                 }
-                ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                if (isDeveloperAuthorized) {
+                    ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                }
             }
         }
 
