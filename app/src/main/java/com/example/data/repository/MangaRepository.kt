@@ -3,6 +3,10 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.core.ChapterOrdering
 import com.example.core.CrashReporter
 import com.example.core.GoogleSignInHelper
@@ -153,6 +157,9 @@ class MangaRepository(
     suspend fun markChapterRead(userId: String, chapterId: String) {
         preferences.markChapterRead(userId, chapterId)
     }
+    suspend fun toggleChapterRead(userId: String, chapterId: String): Boolean =
+        preferences.toggleChapterRead(userId, chapterId)
+    fun observeDownloadedChapterIds(): Flow<Set<String>> = preferences.downloadedChapterIds
     fun observePages(chapterId: String): Flow<List<ChapterPageEntity>> = chapterDao.observePages(chapterId)
     fun observeFavorites(userId: String): Flow<List<FavoriteEntity>> = activityDao.observeFavorites(userId)
     fun observeFavorite(userId: String, mangaId: String): Flow<FavoriteEntity?> = activityDao.observeFavorite(userId, mangaId)
@@ -1756,7 +1763,7 @@ class MangaRepository(
         limit: Int = 20,
         offset: Int = 0,
         publishImmediately: Boolean = false,
-        arabicOnly: Boolean = false
+        arabicOnly: Boolean = true
     ): ImportJobEntity {
         val source = ensurePresetSource(adapterType)
         val jobId = UUID.randomUUID().toString()
@@ -1854,7 +1861,7 @@ class MangaRepository(
         limit: Int = 20,
         offset: Int = 0,
         publishImmediately: Boolean = false,
-        arabicOnly: Boolean = false
+        arabicOnly: Boolean = true
     ): ImportJobEntity = bulkImportFromSource(
         adapterType = "mangadex",
         query = query,
@@ -1877,7 +1884,7 @@ class MangaRepository(
      */
     suspend fun syncChaptersForMangaDetailed(
         manga: MangaEntity,
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = false,
         backfillMissing: Boolean = false
     ): Result<ChapterSyncReport> = withContext(Dispatchers.IO) {
@@ -2017,7 +2024,7 @@ class MangaRepository(
 
     suspend fun syncChaptersForManga(
         manga: MangaEntity,
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = false,
         backfillMissing: Boolean = false
     ): Result<Int> = syncChaptersForMangaDetailed(
@@ -2033,7 +2040,7 @@ class MangaRepository(
      * and never modifies user roles, Auth, or RLS policies.
      */
     suspend fun syncNewChaptersForAllManga(
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = true,
         backfillMissing: Boolean = false,
         onProgress: ((current: Int, total: Int, mangaTitle: String) -> Unit)? = null
@@ -2224,6 +2231,45 @@ class MangaRepository(
     suspend fun prefetchChapterPages(chapterId: String): Result<List<ChapterPageEntity>> =
         ensureChapterPagesLoaded(chapterId, forceRefresh = false)
 
+    /**
+     * Downloads and caches all pages of a chapter into Coil's disk cache + Room metadata,
+     * reporting granular progress (0f..1f) and marking the chapter as downloaded.
+     */
+    suspend fun cacheChapterPagesWithProgress(
+        chapterId: String,
+        originalQuality: Boolean = false,
+        onProgress: (Float) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        onProgress(0.05f)
+        val pages = ensureChapterPagesLoaded(chapterId, forceRefresh = false).getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+        if (pages.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("لا توجد صور متاحة لتحميل هذا الفصل."))
+        }
+        val loader = context.imageLoader
+        var cachedCount = 0
+        pages.forEachIndexed { idx, page ->
+            val request = ImageRequest.Builder(context)
+                .data(page.imageUrl)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .allowRgb565(!originalQuality)
+                .build()
+            val result = runCatching { loader.execute(request) }.getOrNull()
+            if (result is SuccessResult) {
+                cachedCount++
+            }
+            onProgress(((idx + 1).toFloat() / pages.size.toFloat()).coerceIn(0.05f, 1f))
+        }
+        if (cachedCount > 0) {
+            preferences.markChapterDownloaded(chapterId)
+            Result.success(cachedCount)
+        } else {
+            Result.failure(IllegalStateException("تعذر تنزيل صور الفصل. تحقق من الاتصال."))
+        }
+    }
+
     private suspend fun isMangaDexSource(sourceId: String): Boolean {
         if (sourceId.isBlank()) return false
         if (sourceId == SourceImporterEngine.MANGADEX_SOURCE_ID) return true
@@ -2322,7 +2368,7 @@ class MangaRepository(
 
     suspend fun updatePending(item: PendingContentEntity) = adminDao.upsertPending(item)
 
-    suspend fun approvePending(item: PendingContentEntity, arabicOnly: Boolean = false): Result<MangaEntity> {
+    suspend fun approvePending(item: PendingContentEntity, arabicOnly: Boolean = true): Result<MangaEntity> {
         val existingByExt = item.sourceId?.let { srcId ->
             mangaDao.findBySourceExternal(srcId, item.externalId)
         }

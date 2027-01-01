@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,39 +25,42 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +80,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.ChapterOrdering
 import com.example.core.LocalAppStrings
+import com.example.core.SafeJson
 import com.example.data.local.MangaEntity
 import com.example.ui.MainViewModel
 import com.example.ui.components.MangaCoverCard
@@ -107,14 +114,24 @@ fun MangaDetailScreen(
     val comments by viewModel.observeComments(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle()
-    val globalArabicOnly by viewModel.arabicOnlyPreference.collectAsStateWithLifecycle()
     val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
     val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle()
+    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle()
+    val chapterDownloadProgress by viewModel.chapterDownloadProgress.collectAsStateWithLifecycle()
+    val isBatchDownloading by viewModel.isBatchDownloading.collectAsStateWithLifecycle()
     val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle()
+    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle()
+    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle()
 
+    var selectedTab by remember(mangaId) { mutableIntStateOf(1) } // 0 = Details, 1 = Chapters
+    var chapterSearchQuery by remember(mangaId) { mutableStateOf("") }
+    var isMultiSelectMode by remember(mangaId) { mutableStateOf(false) }
+    var selectedForDownload by remember(mangaId) { mutableStateOf<Set<String>>(emptySet()) }
     var commentText by remember { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
-    var chapterArabicOnly by remember(mangaId, globalArabicOnly) { mutableStateOf(globalArabicOnly) }
+
+    // Default strictly to Arabic ("ar") chapters so non-Arabic chapters (like EN) are excluded by default
+    var chapterArabicOnly by remember(mangaId) { mutableStateOf(true) }
 
     val allNormalizedAsc = remember(chapters) {
         ChapterOrdering.normalizeAndSort(
@@ -133,9 +150,22 @@ fun MangaDetailScreen(
         )
     }
 
-    val displayedChapters = remember(displayedChaptersAsc, chapterSortAsc) {
+    val sortedDisplayedChapters = remember(displayedChaptersAsc, chapterSortAsc) {
         if (chapterSortAsc) displayedChaptersAsc else displayedChaptersAsc.reversed()
     }
+
+    val filteredChapters = remember(sortedDisplayedChapters, chapterSearchQuery) {
+        val q = chapterSearchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            sortedDisplayedChapters
+        } else {
+            sortedDisplayedChapters.filter { ch ->
+                val numStr = ChapterOrdering.formatNumber(ch.chapterNumber).lowercase()
+                numStr.contains(q) || ch.title.lowercase().contains(q)
+            }
+        }
+    }
+
     val gapSummary = remember(chapters) { ChapterOrdering.analyzeGaps(chapters) }
 
     LaunchedEffect(mangaId) {
@@ -144,11 +174,11 @@ fun MangaDetailScreen(
     }
 
     val currentManga = manga ?: return
-    val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" || currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
+    val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" ||
+        currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
     val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
-    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle()
-    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle()
     val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
+
     val similar = remember(allManga, currentManga) {
         val cats = currentManga.categoriesCsv.lowercase().split(",").map { it.trim() }.filter { it.isNotBlank() }
         allManga.filter { it.id != currentManga.id }.sortedByDescending { other ->
@@ -156,705 +186,760 @@ fun MangaDetailScreen(
         }.take(6)
     }
 
-    LazyColumn(
+    // Target chapter for FAB (resume last read or start from lowest available)
+    val matchedHistoryChapter = history?.let { h ->
+        displayedChaptersAsc.firstOrNull { it.id == h.chapterId }
+            ?: allNormalizedAsc.firstOrNull { it.id == h.chapterId }
+    }
+    val fabTargetChapter = matchedHistoryChapter ?: displayedChaptersAsc.firstOrNull() ?: allNormalizedAsc.firstOrNull()
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
-        contentPadding = PaddingValues(bottom = 80.dp)
+            .background(ObsidianBlack)
     ) {
-        // Hero Backdrop
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(290.dp)
-            ) {
-                AsyncImage(
-                    model = com.example.core.SafeJson.safeImageUrl(currentManga.bannerUrl)
-                        .ifBlank { com.example.core.SafeJson.safeImageUrl(currentManga.coverUrl) }
-                        .ifBlank { null },
-                    contentDescription = currentManga.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBlack),
+            contentPadding = PaddingValues(bottom = 104.dp)
+        ) {
+            // Hero Backdrop & Cover Header
+            item {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    ObsidianBlack.copy(alpha = 0.45f),
-                                    ObsidianBlack.copy(alpha = 0.85f),
-                                    ObsidianBlack
+                        .fillMaxWidth()
+                        .height(300.dp)
+                ) {
+                    AsyncImage(
+                        model = SafeJson.safeImageUrl(currentManga.bannerUrl)
+                            .ifBlank { SafeJson.safeImageUrl(currentManga.coverUrl) }
+                            .ifBlank { null },
+                        contentDescription = currentManga.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        ObsidianBlack.copy(alpha = 0.45f),
+                                        ObsidianBlack.copy(alpha = 0.86f),
+                                        ObsidianBlack
+                                    )
                                 )
                             )
-                        )
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(shape = CircleShape, color = ObsidianBlack.copy(alpha = 0.6f)) {
-                        IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Surface(shape = CircleShape, color = ObsidianBlack.copy(alpha = 0.65f)) {
+                            IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_button")) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                        Surface(shape = CircleShape, color = ObsidianBlack.copy(alpha = 0.65f)) {
+                            IconButton(onClick = { showReportDialog = true }, modifier = Modifier.testTag("detail_report_button")) {
+                                Icon(
+                                    Icons.Rounded.Flag,
+                                    contentDescription = stringResource(R.string.cd_report),
+                                    tint = StatusAmber
+                                )
+                            }
                         }
                     }
-                    Surface(shape = CircleShape, color = ObsidianBlack.copy(alpha = 0.6f)) {
-                        IconButton(onClick = { showReportDialog = true }, modifier = Modifier.testTag("detail_report_button")) {
-                            Icon(Icons.Rounded.Flag, contentDescription = stringResource(R.string.cd_report), tint = StatusAmber)
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        AsyncImage(
+                            model = SafeJson.safeImageUrl(currentManga.coverUrl).ifBlank { null },
+                            contentDescription = stringResource(R.string.cd_manga_cover),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 108.dp, height = 158.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ElevatedObsidian)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusBadge(
+                                    label = when (currentManga.status) {
+                                        "completed" -> strings.filterCompleted
+                                        "hiatus" -> strings.filterHiatus
+                                        else -> strings.filterOngoing
+                                    },
+                                    color = if (currentManga.status == "completed") StatusEmerald else SapphireBlue
+                                )
+                                val originLabel = when (currentManga.originCountry.uppercase()) {
+                                    "JP" -> strings.originMangaJp
+                                    "KR" -> strings.originManhwaKr
+                                    "CN" -> strings.originManhuaCn
+                                    else -> ""
+                                }
+                                if (originLabel.isNotEmpty()) {
+                                    StatusBadge(label = originLabel, color = AuroraCyan)
+                                }
+                            }
+                            Text(
+                                text = currentManga.title,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (currentManga.author.isNotBlank()) {
+                                Text(
+                                    text = "${strings.author}: ${currentManga.author}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AuroraCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (currentManga.titleAlt.isNotBlank()) {
+                                Text(
+                                    text = currentManga.titleAlt.substringBefore(" | "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
+            }
 
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.Bottom
+            // Description, Categories, & Favorite/Follow Row
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AsyncImage(
-                        model = com.example.core.SafeJson.safeImageUrl(currentManga.coverUrl).ifBlank { null },
-                        contentDescription = stringResource(R.string.cd_manga_cover),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(width = 112.dp, height = 162.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(ElevatedObsidian)
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatusBadge(
-                                label = when (currentManga.status) {
-                                    "completed" -> strings.filterCompleted
-                                    "hiatus" -> strings.filterHiatus
-                                    else -> strings.filterOngoing
-                                },
-                                color = if (currentManga.status == "completed") StatusEmerald else SapphireBlue
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.toggleFavorite(currentManga.id) },
+                            border = BorderStroke(1.dp, if (fav?.isFavorite == true) StatusCrimson else HairlineSlate),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("detail_favorite_button")
+                        ) {
+                            Icon(
+                                if (fav?.isFavorite == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (fav?.isFavorite == true) StatusCrimson else Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
-                            val originLabel = when (currentManga.originCountry.uppercase()) {
-                                "JP" -> strings.originMangaJp
-                                "KR" -> strings.originManhwaKr
-                                "CN" -> strings.originManhuaCn
-                                else -> ""
-                            }
-                            if (originLabel.isNotEmpty()) {
-                                StatusBadge(label = originLabel, color = AuroraCyan)
-                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (fav?.isFavorite == true) strings.favorited else strings.favorite, color = Color.White, maxLines = 1)
                         }
+                        OutlinedButton(
+                            onClick = { viewModel.toggleFollow(currentManga.id) },
+                            border = BorderStroke(1.dp, if (fav?.isFollowing == true) AuroraCyan else HairlineSlate),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("detail_follow_button")
+                        ) {
+                            Icon(
+                                if (fav?.isFollowing == true) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = null,
+                                tint = if (fav?.isFollowing == true) AuroraCyan else Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (fav?.isFollowing == true) strings.following else strings.follow, color = Color.White, maxLines = 1)
+                        }
+                    }
+
+                    // Description
+                    if (currentManga.description.isNotBlank()) {
                         Text(
-                            text = currentManga.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = Color.White,
-                            maxLines = 2,
+                            text = currentManga.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (currentManga.titleAlt.isNotBlank()) {
-                            Text(
-                                text = currentManga.titleAlt.substringBefore(" | "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    }
+
+                    // Category Badges
+                    val tags = currentManga.categoriesCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                    if (tags.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(tags) { tag ->
+                                StatusBadge(tag, ElectricViolet)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Two clear tabs below description and category badges: "التفاصيل" & "الفصول"
+            item {
+                val chapterTabCount = sortedDisplayedChapters.size
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = ObsidianBlack,
+                    contentColor = ElectricViolet,
+                    indicator = { tabPositions ->
+                        if (selectedTab in tabPositions.indices) {
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                                height = 3.dp,
+                                color = ElectricViolet
                             )
                         }
-                        if (currentManga.author.isNotBlank()) {
+                    },
+                    divider = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(HairlineSlate)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = {
                             Text(
-                                text = "${strings.author}: ${currentManga.author}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AuroraCyan
+                                text = strings.tabDetails,
+                                fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedTab == 0) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_tab_details")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = {
+                            Text(
+                                text = "${strings.tabChapters} ($chapterTabCount)",
+                                fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedTab == 1) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_tab_chapters")
+                    )
+                }
+            }
+
+            if (selectedTab == 0) {
+                // TAB 0: "التفاصيل" (Details)
+                item {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        val seriesChapterCount = if (allNormalizedAsc.isNotEmpty()) {
+                            allNormalizedAsc.size
+                        } else {
+                            ChapterOrdering.effectiveCount(currentManga.chaptersCount, chapterCounts, currentManga.id)
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val safeRating = if (currentManga.ratingAvg.isFinite()) currentManga.ratingAvg.coerceIn(0f, 5f) else 0f
+                            StatMiniPill(
+                                strings.rating,
+                                "%.1f (%d)".format(safeRating, currentManga.ratingCount.coerceAtLeast(0)),
+                                StatusAmber,
+                                Modifier.weight(1f)
+                            )
+                            StatMiniPill(strings.chapters, seriesChapterCount.toString(), AuroraCyan, Modifier.weight(1f))
+                            StatMiniPill(strings.views, currentManga.viewsCount.toString(), ElectricViolet, Modifier.weight(1f))
+                        }
+
                         if (currentManga.artist.isNotBlank() && currentManga.artist != currentManga.author) {
                             Text(
                                 text = "${strings.artist}: ${currentManga.artist}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    }
-                }
-            }
-        }
 
-        // Stats + Actions
-        item {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                val seriesChapterCount = if (allNormalizedAsc.isNotEmpty()) {
-                    allNormalizedAsc.size
-                } else {
-                    ChapterOrdering.effectiveCount(currentManga.chaptersCount, chapterCounts, currentManga.id)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val safeRating = if (currentManga.ratingAvg.isFinite()) currentManga.ratingAvg.coerceIn(0f, 5f) else 0f
-                    StatMiniPill(strings.rating, "%.1f (%d)".format(safeRating, currentManga.ratingCount.coerceAtLeast(0)), StatusAmber, Modifier.weight(1f))
-                    StatMiniPill(strings.chapters, seriesChapterCount.toString(), AuroraCyan, Modifier.weight(1f))
-                    StatMiniPill(strings.views, currentManga.viewsCount.toString(), ElectricViolet, Modifier.weight(1f))
-                }
-
-                // Primary Read Button — resumes exact (chapter, page) or starts at lowest chapter
-                val matchedHistoryChapter = history?.let { h ->
-                    displayedChaptersAsc.firstOrNull { it.id == h.chapterId }
-                        ?: allNormalizedAsc.firstOrNull { it.id == h.chapterId }
-                }
-                val targetChapter = matchedHistoryChapter ?: displayedChaptersAsc.firstOrNull() ?: allNormalizedAsc.firstOrNull()
-                if (targetChapter != null) {
-                    val isResuming = matchedHistoryChapter != null && history != null
-                    Button(
-                        onClick = {
-                            val page = if (isResuming) history!!.lastPage.coerceAtLeast(1) else 1
-                            onOpenReader(currentManga.id, targetChapter.id, page)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("detail_read_button")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isResuming) {
-                                "${strings.resumeReading} · ${strings.chapters} ${ChapterOrdering.formatNumber(targetChapter.chapterNumber)} · ${strings.pageLabel} ${history!!.lastPage}"
-                            } else {
-                                "${strings.startFromFirstChapter} ${ChapterOrdering.formatNumber(targetChapter.chapterNumber)}"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Favorite / Follow buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { viewModel.toggleFavorite(currentManga.id) },
-                        border = BorderStroke(1.dp, if (fav?.isFavorite == true) StatusCrimson else HairlineSlate),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("detail_favorite_button")
-                    ) {
-                        Icon(
-                            if (fav?.isFavorite == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            tint = if (fav?.isFavorite == true) StatusCrimson else Color.White
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (fav?.isFavorite == true) strings.favorited else strings.favorite, color = Color.White)
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.toggleFollow(currentManga.id) },
-                        border = BorderStroke(1.dp, if (fav?.isFollowing == true) AuroraCyan else HairlineSlate),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("detail_follow_button")
-                    ) {
-                        Icon(
-                            if (fav?.isFollowing == true) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = null,
-                            tint = if (fav?.isFollowing == true) AuroraCyan else Color.White
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (fav?.isFollowing == true) strings.following else strings.follow, color = Color.White)
-                    }
-                }
-
-                // Categories chips
-                val tags = currentManga.categoriesCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                if (tags.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(tags) { tag ->
-                            StatusBadge(tag, ElectricViolet)
-                        }
-                    }
-                }
-
-                // Description
-                if (currentManga.description.isNotBlank()) {
-                    Text(
-                        text = currentManga.description,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Source / License Attribution
-                if (currentManga.licenseNote.isNotBlank()) {
-                    Text(
-                        text = currentManga.licenseNote,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AuroraCyan.copy(alpha = 0.8f)
-                    )
-                }
-
-                // Interactive Rating Row
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = ElevatedObsidian),
-                    border = BorderStroke(1.dp, HairlineSlate)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(strings.rating, style = MaterialTheme.typography.titleMedium)
-                        Row {
-                            val currentScore = userRating?.score ?: 0
-                            (1..5).forEach { star ->
-                                IconButton(
-                                    onClick = { viewModel.rateManga(currentManga.id, star) },
-                                    modifier = Modifier.testTag("rate_star_$star")
-                                ) {
-                                    Icon(
-                                        if (star <= currentScore) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                        contentDescription = "$star",
-                                        tint = StatusAmber
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Chapters List
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SectionHeader(
-                        title = "${strings.chapters} (${displayedChapters.size})",
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
-                        OutlinedButton(
-                            onClick = { viewModel.syncChaptersForManga(currentManga, arabicOnly = chapterArabicOnly) },
-                            enabled = !isSyncingChapters,
-                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("detail_sync_chapters_btn")
-                        ) {
-                            if (isSyncingChapters) {
-                                CircularProgressIndicator(
-                                    color = AuroraCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Sync, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                if (isSyncingChapters) strings.syncingChapters else strings.syncChapters,
-                                color = AuroraCyan
-                            )
-                        }
-                    }
-                }
-                if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = { viewModel.backfillChaptersForManga(currentManga) },
-                        enabled = !isSyncingChapters,
-                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("detail_backfill_chapters_btn")
-                    ) {
-                        Icon(
-                            Icons.Rounded.PlaylistAddCheck,
-                            contentDescription = null,
-                            tint = ElectricViolet,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = strings.backfillChapters,
-                            color = ElectricViolet,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = !chapterArabicOnly,
-                        onClick = { chapterArabicOnly = false },
-                        label = { Text(strings.filterAll) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_ch_lang_all")
-                    )
-                    FilterChip(
-                        selected = chapterArabicOnly,
-                        onClick = { chapterArabicOnly = true },
-                        label = { Text(strings.filterArabicOnly) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_ch_lang_ar")
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Surface(
-                        onClick = { viewModel.setChapterSortAscending(!chapterSortAsc) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = ElevatedObsidian,
-                        border = BorderStroke(1.dp, HairlineSlate),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_ch_sort_toggle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Rounded.SwapVert, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = if (chapterSortAsc) strings.sortOldestFirst else strings.sortNewestFirst,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AuroraCyan,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (displayedChapters.isEmpty()) {
-            item {
-                if (chapterArabicOnly && !isSyncingChapters) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = StatusAmber.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .testTag("no_arabic_chapters_notice")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = strings.noArabicChaptersNotice,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = StatusAmber
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        if (currentManga.description.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = ElevatedObsidian,
+                                border = BorderStroke(1.dp, HairlineSlate),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (chapters.isNotEmpty()) {
-                                    OutlinedButton(
-                                        onClick = { chapterArabicOnly = false },
-                                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
-                                        modifier = Modifier.testTag("show_all_languages_btn")
-                                    ) {
-                                        Text(strings.showAvailableVersion, color = StatusAmber)
-                                    }
-                                }
-                                if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            chapterArabicOnly = false
-                                            viewModel.syncChaptersForManga(
-                                                currentManga,
-                                                arabicOnly = true,
-                                                allowEnglishFallback = true
+                                Text(
+                                    text = currentManga.description,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+
+                        if (currentManga.licenseNote.isNotBlank()) {
+                            Text(
+                                text = currentManga.licenseNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AuroraCyan.copy(alpha = 0.85f)
+                            )
+                        }
+
+                        // Interactive Rating Row
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = ElevatedObsidian),
+                            border = BorderStroke(1.dp, HairlineSlate)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(strings.rating, style = MaterialTheme.typography.titleMedium)
+                                Row {
+                                    val currentScore = userRating?.score ?: 0
+                                    (1..5).forEach { star ->
+                                        IconButton(
+                                            onClick = { viewModel.rateManga(currentManga.id, star) },
+                                            modifier = Modifier.testTag("rate_star_$star")
+                                        ) {
+                                            Icon(
+                                                if (star <= currentScore) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                contentDescription = "$star",
+                                                tint = StatusAmber
                                             )
-                                        },
-                                        border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
-                                        modifier = Modifier.testTag("fetch_english_fallback_btn")
-                                    ) {
-                                        Text(strings.fetchEnglishFallback, color = AuroraCyan)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                } else if (isSyncingChapters) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 18.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = AuroraCyan,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                } else {
-                    Text(
-                        text = strings.noChaptersYet,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                    )
                 }
-            }
-        } else {
-            if (chapterArabicOnly && gapSummary.missingArabicCount > 0) {
+
+                // Similar Manga
+                if (similar.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = strings.similarManga,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(similar, key = { it.id }) { m ->
+                                MangaCoverCard(
+                                    manga = m,
+                                    chapterCountOverride = ChapterOrdering.effectiveCount(m.chaptersCount, chapterCounts, m.id),
+                                    onClick = { onOpenManga(m.id) },
+                                    modifier = Modifier.width(136.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Comments Section
                 item {
-                    val startArNote = gapSummary.firstArabicChapter?.let { firstAr ->
-                        if (firstAr > 1.0 && gapSummary.minChapter < firstAr) {
-                            " (${ChapterOrdering.formatNumber(gapSummary.minChapter)} → ${ChapterOrdering.formatNumber(firstAr)})"
-                        } else ""
-                    }.orEmpty()
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(title = "${strings.comments} (${comments.size})")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = commentText,
+                                onValueChange = { commentText = it },
+                                placeholder = { Text(strings.writeComment) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("comment_input")
+                            )
+                            Button(
+                                onClick = {
+                                    if (commentText.isNotBlank()) {
+                                        viewModel.postComment(currentManga.id, commentText)
+                                        commentText = ""
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("comment_send_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.send)
+                            }
+                        }
+                    }
+                }
+
+                items(comments, key = { it.id }) { c ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = StatusAmber.copy(alpha = 0.11f),
-                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.38f)),
+                        color = ElevatedObsidian,
+                        border = BorderStroke(1.dp, HairlineSlate),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .testTag("partial_arabic_gap_notice")
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.authorName, style = MaterialTheme.typography.labelLarge, color = AuroraCyan)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(c.body, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (c.userId == viewModel.currentUserId() || session.isAdminVerified) {
+                                IconButton(onClick = { viewModel.deleteComment(c.id) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = StatusCrimson)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // TAB 1: "الفصول" (Chapters)
+                item {
+                    ChaptersTabToolbar(
+                        strings = strings,
+                        searchQuery = chapterSearchQuery,
+                        chapterSortAsc = chapterSortAsc,
+                        chapterArabicOnly = chapterArabicOnly,
+                        isMultiSelectMode = isMultiSelectMode,
+                        selectedCount = selectedForDownload.size,
+                        isBatchDownloading = isBatchDownloading,
+                        onSearchChange = { chapterSearchQuery = it },
+                        onToggleSort = { viewModel.setChapterSortAscending(!chapterSortAsc) },
+                        onToggleArabicOnly = { chapterArabicOnly = it },
+                        onToggleMultiSelect = {
+                            isMultiSelectMode = !isMultiSelectMode
+                            selectedForDownload = emptySet()
+                        },
+                        onDownloadSelected = {
+                            viewModel.downloadChaptersBatch(selectedForDownload.toList())
+                            isMultiSelectMode = false
+                            selectedForDownload = emptySet()
+                        }
+                    )
+                }
+
+                // Admin-only Sync & Backfill Controls
+                if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                    item {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "${strings.missingArabicGapNotice}$startArNote · +${gapSummary.missingArabicCount}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StatusAmber,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = { chapterArabicOnly = false },
+                            OutlinedButton(
+                                onClick = { viewModel.syncChaptersForManga(currentManga, arabicOnly = chapterArabicOnly) },
+                                enabled = !isSyncingChapters,
+                                border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.5f)),
                                 modifier = Modifier
+                                    .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("show_available_version_btn")
+                                    .testTag("detail_sync_chapters_btn")
                             ) {
+                                if (isSyncingChapters) {
+                                    CircularProgressIndicator(
+                                        color = AuroraCyan,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = strings.showAvailableVersion,
+                                    if (isSyncingChapters) strings.syncingChapters else strings.syncChapters,
                                     color = AuroraCyan,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.backfillChaptersForManga(currentManga) },
+                                enabled = !isSyncingChapters,
+                                border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("detail_backfill_chapters_btn")
+                            ) {
+                                Icon(Icons.Rounded.PlaylistAddCheck, contentDescription = null, tint = ElectricViolet, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    strings.backfillChapters,
+                                    color = ElectricViolet,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
-            }
-            items(displayedChapters, key = { it.id }) { ch ->
-                val isLastRead = history?.chapterId == ch.id
-                val isRead = ch.id in readChapterIds
-                val pubDate = remember(ch.publishedAt) {
-                    if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = when {
-                        isLastRead -> ElectricViolet.copy(alpha = 0.16f)
-                        isRead -> ElevatedObsidian.copy(alpha = 0.65f)
-                        else -> ElevatedObsidian
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            isLastRead -> ElectricViolet
-                            isRead -> StatusEmerald.copy(alpha = 0.35f)
-                            else -> HairlineSlate
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clickable { onOpenReader(currentManga.id, ch.id, if (isLastRead) history!!.lastPage.coerceAtLeast(1) else 1) }
-                        .testTag("chapter_item_${ch.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+                if (filteredChapters.isEmpty()) {
+                    item {
+                        if (chapterSearchQuery.isNotBlank()) {
+                            Text(
+                                text = strings.noMatchingChapters,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)
+                            )
+                        } else if (chapterArabicOnly && !isSyncingChapters) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = StatusAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .testTag("no_arabic_chapters_notice")
                             ) {
-                                Text(
-                                    text = "${strings.chapters} ${ChapterOrdering.formatNumber(ch.chapterNumber)}${if (ch.title.isNotBlank()) " · ${ch.title}" else ""}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = when {
-                                        isLastRead -> AuroraCyan
-                                        isRead -> Color.White.copy(alpha = 0.68f)
-                                        else -> Color.White
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (isRead) {
-                                    StatusBadge(label = strings.chapterReadBadge, color = StatusEmerald)
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = strings.noArabicChaptersNotice,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = StatusAmber
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (chapters.isNotEmpty()) {
+                                            OutlinedButton(
+                                                onClick = { chapterArabicOnly = false },
+                                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("show_all_languages_btn")
+                                            ) {
+                                                Text(strings.showAvailableVersion, color = StatusAmber)
+                                            }
+                                        }
+                                        if (session.isDeveloperAuthorized && isMangaDexWork && !currentManga.externalId.isNullOrBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    chapterArabicOnly = false
+                                                    viewModel.syncChaptersForManga(
+                                                        currentManga,
+                                                        arabicOnly = true,
+                                                        allowEnglishFallback = true
+                                                    )
+                                                },
+                                                border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("fetch_english_fallback_btn")
+                                            ) {
+                                                Text(strings.fetchEnglishFallback, color = AuroraCyan)
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        } else if (isSyncingChapters) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 22.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = AuroraCyan, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                            }
+                        } else {
                             Text(
-                                text = buildList {
-                                    if (ch.pagesCount > 0) add("${ch.pagesCount} ${strings.pageLabel}")
-                                    if (ch.language.isNotBlank()) add(ch.language.uppercase())
-                                    if (pubDate.isNotBlank()) add(pubDate)
-                                    if (isLastRead && history != null) add("${strings.pageLabel} ${history!!.lastPage}/${history!!.totalPages}")
-                                }.joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = strings.noChaptersYet,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                             )
                         }
-                        Icon(
-                            if (isRead && !isLastRead) Icons.Rounded.CheckCircle else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isRead) strings.chapterReadBadge else null,
-                            tint = if (isRead && !isLastRead) StatusEmerald else ElectricViolet
+                    }
+                } else {
+                    if (chapterArabicOnly && gapSummary.missingArabicCount > 0 && chapterSearchQuery.isBlank()) {
+                        item {
+                            val startArNote = gapSummary.firstArabicChapter?.let { firstAr ->
+                                if (firstAr > 1.0 && gapSummary.minChapter < firstAr) {
+                                    " (${ChapterOrdering.formatNumber(gapSummary.minChapter)} → ${ChapterOrdering.formatNumber(firstAr)})"
+                                } else ""
+                            }.orEmpty()
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = StatusAmber.copy(alpha = 0.11f),
+                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.38f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .testTag("partial_arabic_gap_notice")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${strings.missingArabicGapNotice}$startArNote · +${gapSummary.missingArabicCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StatusAmber,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { chapterArabicOnly = false },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("show_available_version_btn")
+                                    ) {
+                                        Text(strings.showAvailableVersion, color = AuroraCyan, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(filteredChapters, key = { it.id }) { ch ->
+                        val isLastRead = history?.chapterId == ch.id
+                        val isRead = ch.id in readChapterIds
+                        val isDownloaded = ch.id in downloadedChapterIds
+                        val dlProgress = chapterDownloadProgress[ch.id]
+                        val pubDate = remember(ch.publishedAt) {
+                            if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
+                        }
+                        DetailChapterRow(
+                            chapter = ch,
+                            coverUrl = currentManga.coverUrl,
+                            publishDate = pubDate,
+                            strings = strings,
+                            isLastRead = isLastRead,
+                            isRead = isRead,
+                            isFollowingAlerts = fav?.isFollowing == true,
+                            isDownloaded = isDownloaded,
+                            downloadProgress = dlProgress,
+                            isMultiSelectMode = isMultiSelectMode,
+                            isSelected = ch.id in selectedForDownload,
+                            onClick = {
+                                if (isMultiSelectMode) {
+                                    selectedForDownload = if (ch.id in selectedForDownload) {
+                                        selectedForDownload - ch.id
+                                    } else {
+                                        selectedForDownload + ch.id
+                                    }
+                                } else {
+                                    onOpenReader(
+                                        currentManga.id,
+                                        ch.id,
+                                        if (isLastRead) history!!.lastPage.coerceAtLeast(1) else 1
+                                    )
+                                }
+                            },
+                            onToggleRead = { viewModel.toggleChapterRead(ch.id) },
+                            onToggleAlerts = { viewModel.toggleFollow(currentManga.id) },
+                            onDownload = { viewModel.downloadChapterPages(ch.id) }
                         )
                     }
-                }
-            }
-            if (chaptersHasMore) {
-                item(key = "load_more_chapters_btn") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.loadMoreChaptersFromSupabase(currentManga.id, chapters.size) },
-                            enabled = !isLoadingMoreChapters,
-                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
-                            modifier = Modifier.testTag("detail_load_more_chapters")
-                        ) {
-                            if (isLoadingMoreChapters) {
-                                CircularProgressIndicator(
-                                    color = AuroraCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+
+                    if (chaptersHasMore && chapterSearchQuery.isBlank()) {
+                        item(key = "load_more_chapters_btn") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.loadMoreChaptersFromSupabase(currentManga.id, chapters.size) },
+                                    enabled = !isLoadingMoreChapters,
+                                    border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_load_more_chapters")
+                                ) {
+                                    if (isLoadingMoreChapters) {
+                                        CircularProgressIndicator(
+                                            color = AuroraCyan,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(strings.loadMore, color = AuroraCyan)
+                                }
                             }
-                            Text(strings.loadMore, color = AuroraCyan)
                         }
                     }
                 }
             }
         }
 
-        // Similar Manga
-        if (similar.isNotEmpty()) {
-            item {
-                Spacer(modifier = Modifier.height(16.dp))
-                SectionHeader(
-                    title = strings.similarManga,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(similar, key = { it.id }) { m ->
-                        MangaCoverCard(
-                            manga = m,
-                            chapterCountOverride = ChapterOrdering.effectiveCount(m.chaptersCount, chapterCounts, m.id),
-                            onClick = { onOpenManga(m.id) },
-                            modifier = Modifier.width(136.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Comments Section
-        item {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SectionHeader(title = "${strings.comments} (${comments.size})")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = commentText,
-                        onValueChange = { commentText = it },
-                        placeholder = { Text(strings.writeComment) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("comment_input")
-                    )
-                    Button(
-                        onClick = {
-                            if (commentText.isNotBlank()) {
-                                viewModel.postComment(currentManga.id, commentText)
-                                commentText = ""
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                        modifier = Modifier
-                            .height(52.dp)
-                            .testTag("comment_send_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.send)
-                    }
-                }
-            }
-        }
-
-        items(comments, key = { it.id }) { c ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ElevatedObsidian,
-                border = BorderStroke(1.dp, HairlineSlate),
+        // Bottom Floating Action Button (FAB) with Book Icon to start or resume reading
+        if (fabTargetChapter != null) {
+            FloatingActionButton(
+                onClick = {
+                    val page = if (matchedHistoryChapter != null && history != null) {
+                        history!!.lastPage.coerceAtLeast(1)
+                    } else 1
+                    onOpenReader(currentManga.id, fabTargetChapter.id, page)
+                },
+                containerColor = ElectricViolet,
+                contentColor = Color.White,
+                shape = CircleShape,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+                    .testTag("detail_read_fab")
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(c.authorName, style = MaterialTheme.typography.labelLarge, color = AuroraCyan)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(c.body, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (c.userId == viewModel.currentUserId() || session.isAdminVerified) {
-                        IconButton(onClick = { viewModel.deleteComment(c.id) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = StatusCrimson)
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = if (matchedHistoryChapter != null) strings.resumeReading else strings.startReading
+                )
             }
         }
     }
@@ -918,12 +1003,18 @@ fun ReportIssueDialog(
                     "other" to strings.reportOther
                 )
                 options.forEach { (code, label) ->
-                    FilterChip(
-                        selected = selectedType == code,
-                        onClick = { selectedType = code },
-                        label = { Text(label) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selectedType == code) ElectricViolet.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { selectedType = code }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = if (selectedType == code) AuroraCyan else Color.White)
+                    }
                 }
                 OutlinedTextField(
                     value = details,
@@ -934,7 +1025,10 @@ fun ReportIssueDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSubmit(selectedType, details) }) {
+            Button(
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                onClick = { onSubmit(selectedType, details.trim()) }
+            ) {
                 Text(strings.send)
             }
         },

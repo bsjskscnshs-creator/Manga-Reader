@@ -180,6 +180,14 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val mangaIdsWithArabicChapters by viewModel.mangaIdsWithArabicChapters.collectAsStateWithLifecycle()
     val allManga by viewModel.allManga.collectAsStateWithLifecycle()
     val latestChapters by viewModel.latestChapters.collectAsStateWithLifecycle()
+    val arabicOnlyPreference by viewModel.arabicOnlyPreference.collectAsStateWithLifecycle()
+    val visibleLatestChapters = remember(latestChapters, arabicOnlyPreference) {
+        if (arabicOnlyPreference) {
+            latestChapters.filter { it.language.trim().equals("ar", ignoreCase = true) }
+        } else {
+            latestChapters
+        }
+    }
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
     val catalogHasMore by viewModel.catalogHasMore.collectAsStateWithLifecycle()
@@ -322,7 +330,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                         composable(Routes.HOME) {
                             HomeScreen(
                                 mangaList = approvedManga,
-                                latestChapters = latestChapters,
+                                latestChapters = visibleLatestChapters,
                                 categories = categories,
                                 history = history,
                                 syncState = syncState,

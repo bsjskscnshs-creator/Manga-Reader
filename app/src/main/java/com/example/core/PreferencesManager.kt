@@ -29,7 +29,9 @@ data class ReaderSettings(
     val mode: ReaderMode = ReaderMode.VERTICAL,
     val brightness: Float = -1f, // -1f = follow system brightness
     val fullscreenDefault: Boolean = true,
-    val autoCachePages: Boolean = true
+    val autoCachePages: Boolean = true,
+    val autoScrollSpeed: Float = 2.2f, // 0.8f..5.0f
+    val originalImageQuality: Boolean = false // false = data saver / balanced, true = original crisp
 )
 
 data class StoredSession(
@@ -56,6 +58,8 @@ class PreferencesManager(private val context: Context) {
         val READER_BRIGHTNESS = floatPreferencesKey("reader_brightness")
         val FULLSCREEN_DEFAULT = booleanPreferencesKey("fullscreen_default")
         val AUTO_CACHE = booleanPreferencesKey("auto_cache_pages")
+        val AUTO_SCROLL_SPEED = floatPreferencesKey("reader_auto_scroll_speed")
+        val ORIGINAL_QUALITY = booleanPreferencesKey("reader_original_quality")
         val ACCESS_TOKEN = stringPreferencesKey("sb_access_token")
         val REFRESH_TOKEN = stringPreferencesKey("sb_refresh_token")
         val USER_ID = stringPreferencesKey("sb_user_id")
@@ -67,6 +71,7 @@ class PreferencesManager(private val context: Context) {
         val PKCE_VERIFIER = stringPreferencesKey("sb_pkce_verifier")
         val ARABIC_ONLY_FILTER = booleanPreferencesKey("arabic_only_filter")
         val CHAPTER_SORT_ASC = booleanPreferencesKey("chapter_sort_ascending")
+        val DOWNLOADED_CHAPTERS = stringSetPreferencesKey("downloaded_chapter_ids")
 
         fun readChaptersKey(userId: String) =
             stringSetPreferencesKey("read_chapters_${userId.ifBlank { "local" }}")
@@ -77,11 +82,15 @@ class PreferencesManager(private val context: Context) {
     }
 
     val arabicOnlyFilter: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.ARABIC_ONLY_FILTER] ?: false
+        prefs[Keys.ARABIC_ONLY_FILTER] ?: true
     }
 
     val chapterSortAscending: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.CHAPTER_SORT_ASC] ?: false
+    }
+
+    val downloadedChapterIds: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[Keys.DOWNLOADED_CHAPTERS].orEmpty()
     }
 
     fun observeReadChapterIds(userId: String): Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -93,7 +102,9 @@ class PreferencesManager(private val context: Context) {
             mode = ReaderMode.fromKey(prefs[Keys.READER_MODE]),
             brightness = prefs[Keys.READER_BRIGHTNESS] ?: -1f,
             fullscreenDefault = prefs[Keys.FULLSCREEN_DEFAULT] ?: true,
-            autoCachePages = prefs[Keys.AUTO_CACHE] ?: true
+            autoCachePages = prefs[Keys.AUTO_CACHE] ?: true,
+            autoScrollSpeed = (prefs[Keys.AUTO_SCROLL_SPEED] ?: 2.2f).coerceIn(0.8f, 5.0f),
+            originalImageQuality = prefs[Keys.ORIGINAL_QUALITY] ?: false
         )
     }
 
@@ -135,6 +146,31 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun toggleChapterRead(userId: String, chapterId: String): Boolean {
+        if (chapterId.isBlank()) return false
+        val key = Keys.readChaptersKey(userId)
+        var nowRead = false
+        context.dataStore.edit { prefs ->
+            val current = prefs[key].orEmpty()
+            if (chapterId in current) {
+                prefs[key] = current - chapterId
+                nowRead = false
+            } else {
+                prefs[key] = (current + chapterId).toList().takeLast(2000).toSet()
+                nowRead = true
+            }
+        }
+        return nowRead
+    }
+
+    suspend fun markChapterDownloaded(chapterId: String) {
+        if (chapterId.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DOWNLOADED_CHAPTERS].orEmpty()
+            prefs[Keys.DOWNLOADED_CHAPTERS] = (current + chapterId).toList().takeLast(1000).toSet()
+        }
+    }
+
     suspend fun setReaderMode(mode: ReaderMode) {
         context.dataStore.edit { it[Keys.READER_MODE] = mode.key }
     }
@@ -149,6 +185,14 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setAutoCache(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_CACHE] = enabled }
+    }
+
+    suspend fun setAutoScrollSpeed(speed: Float) {
+        context.dataStore.edit { it[Keys.AUTO_SCROLL_SPEED] = speed.coerceIn(0.8f, 5.0f) }
+    }
+
+    suspend fun setOriginalImageQuality(original: Boolean) {
+        context.dataStore.edit { it[Keys.ORIGINAL_QUALITY] = original }
     }
 
     suspend fun saveSession(session: StoredSession) {

@@ -11,19 +11,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,26 +32,15 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,11 +52,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -74,10 +66,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
@@ -85,7 +73,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -106,8 +93,8 @@ import com.example.ui.theme.ElevatedObsidian
 import com.example.ui.theme.HairlineSlate
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StatusAmber
-import com.example.ui.theme.StatusEmerald
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private data class ReaderChapterSegment(
@@ -163,7 +150,6 @@ private sealed interface ReaderFeedItem {
     ) : ReaderFeedItem
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
     mangaId: String,
@@ -182,9 +168,10 @@ fun ReaderScreen(
     val rawChapters by viewModel.observeChapters(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
     val settings by viewModel.readerSettings.collectAsStateWithLifecycle()
     val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle()
+    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle()
     val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle()
 
-    // Lock reading order to the anchor chapter's language when possible to avoid AR/EN jumps
+    // Lock reading order to the anchor chapter's language to prevent AR/EN jumps
     val orderedChapters = remember(rawChapters, chapterId) {
         ChapterOrdering.resolveReadingSequence(rawChapters, chapterId)
     }
@@ -196,7 +183,6 @@ fun ReaderScreen(
         anchorChapter?.language?.takeIf { it.isNotBlank() } ?: "ar"
     }
 
-    // Continuous vertical segments state (reset cleanly whenever user navigates to a new anchor chapterId)
     var segments by remember(chapterId) { mutableStateOf<List<ReaderChapterSegment>>(emptyList()) }
     var activeChapterId by remember(chapterId) { mutableStateOf(chapterId) }
     var activePage by remember(chapterId, initialPage) { mutableIntStateOf(initialPage.coerceAtLeast(1)) }
@@ -204,10 +190,17 @@ fun ReaderScreen(
     var anchorScrollRestored by remember(chapterId) { mutableStateOf(false) }
     val prefetchedUrls = remember(mangaId) { java.util.Collections.synchronizedSet(mutableSetOf<String>()) }
 
-    // Controls start hidden for immersive fullscreen reading; center tap toggles them
+    // Track per-page image loading completion for accurate % loading ring
+    val resolvedPageIds = remember(chapterId) { mutableStateMapOf<String, Boolean>() }
+    var metadataLoadPercent by remember(chapterId) { mutableIntStateOf(14) }
+
+    // Overlay controls & modal sheets (hidden by default for immersive reading)
     var showChrome by remember { mutableStateOf(false) }
     var showChapterSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showQualitySheet by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
+    var isAutoScrolling by remember(chapterId) { mutableStateOf(false) }
 
     var brightnessOverride by remember(settings.brightness) {
         mutableFloatStateOf(if (settings.brightness in 0.05f..1f) settings.brightness else 0.7f)
@@ -228,6 +221,34 @@ fun ReaderScreen(
     val latestTotal by rememberUpdatedState(activeTotalPages)
     val latestSegments by rememberUpdatedState(segments)
 
+    // Smooth metadata fetch percentage pulse while awaiting page list
+    val anchorSegment = segments.firstOrNull { it.chapter.id == chapterId }
+    val isAnchorMetadataLoading = anchorSegment == null || (anchorSegment.isLoading && anchorSegment.pages.isEmpty())
+    LaunchedEffect(chapterId, isAnchorMetadataLoading) {
+        if (!isAnchorMetadataLoading) return@LaunchedEffect
+        metadataLoadPercent = 14
+        while (isActive && metadataLoadPercent < 42) {
+            delay(180L)
+            metadataLoadPercent = (metadataLoadPercent + 4).coerceAtMost(42)
+        }
+    }
+
+    // Compute exact percentage for the center loader until the first page renders
+    val anchorPages = anchorSegment?.pages.orEmpty()
+    val anchorResolvedCount = anchorPages.count { resolvedPageIds[it.id] == true }
+    val isAnchorNovel = anchorChapter?.bodyText?.isNotBlank() == true && anchorPages.isEmpty()
+    val showCenterPercentLoader = !isAnchorNovel && anchorSegment?.error == null && (
+        isAnchorMetadataLoading || (anchorPages.isNotEmpty() && anchorResolvedCount == 0)
+        )
+    val loaderPercent = remember(isAnchorMetadataLoading, metadataLoadPercent, anchorPages.size, anchorResolvedCount) {
+        if (isAnchorMetadataLoading) {
+            metadataLoadPercent
+        } else {
+            val imgRatio = anchorResolvedCount.toFloat() / anchorPages.size.coerceAtLeast(1).toFloat()
+            (44 + (imgRatio * 56f).toInt()).coerceIn(44, 100)
+        }
+    }
+
     // Keep screen brightness override applied only inside ReaderScreen
     DisposableEffect(applyCustomBrightness, brightnessOverride) {
         val window = activity?.window
@@ -246,7 +267,6 @@ fun ReaderScreen(
         }
     }
 
-    // Helper to load one segment's pages cleanly without disturbing other segments
     fun loadSegmentPages(target: ChapterEntity, forceRefresh: Boolean = false) {
         if (target.bodyText.isNotBlank() && target.pagesCount == 0) {
             segments = segments.map {
@@ -265,7 +285,20 @@ fun ReaderScreen(
                             it.copy(pages = loaded, isLoading = false, error = null)
                         } else it
                     }
-                    // Silently prefetch the next chapter metadata/pages in Room
+                    // Pre-warm the first 3 pages immediately for smooth start & advancing %
+                    loaded.take(3).forEach { page ->
+                        if (prefetchedUrls.add(page.imageUrl)) {
+                            context.imageLoader.enqueue(
+                                ImageRequest.Builder(context)
+                                    .data(page.imageUrl)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .allowRgb565(!settings.originalImageQuality)
+                                    .build()
+                            )
+                        }
+                    }
+                    // Silently prefetch next chapter metadata/pages into Room
                     val idx = orderedChapters.indexOfFirst { it.id == target.id }
                     if (idx in 0 until orderedChapters.lastIndex) {
                         viewModel.prefetchChapterPages(orderedChapters[idx + 1].id)
@@ -281,7 +314,6 @@ fun ReaderScreen(
         }
     }
 
-    // Helper to append the next sequential chapter seamlessly for continuous vertical reading
     fun appendNextChapterIfAvailable() {
         val lastLoaded = segments.lastOrNull() ?: return
         if (lastLoaded.isLoading) return
@@ -293,7 +325,6 @@ fun ReaderScreen(
         loadSegmentPages(next)
     }
 
-    // Initialize anchor segment once chapter metadata arrives
     LaunchedEffect(anchorChapter?.id, chapterId) {
         val anchor = anchorChapter ?: return@LaunchedEffect
         if (segments.none { it.chapter.id == anchor.id }) {
@@ -302,7 +333,6 @@ fun ReaderScreen(
         }
     }
 
-    // Sync activeTotalPages from the currently active segment (used in vertical continuous mode)
     LaunchedEffect(activeChapterId, segments) {
         val seg = segments.firstOrNull { it.chapter.id == activeChapterId }
         if (seg != null && seg.pages.isNotEmpty()) {
@@ -328,7 +358,7 @@ fun ReaderScreen(
         )
     }
 
-    // Final flush on exit using the latest read state (never overwrites before pages load)
+    // Final progress flush on exit
     DisposableEffect(mangaId) {
         onDispose {
             val ch = latestChapter ?: return@onDispose
@@ -348,9 +378,17 @@ fun ReaderScreen(
         }
     }
 
-    BackHandler { onBack() }
+    BackHandler {
+        when {
+            showSettingsSheet -> showSettingsSheet = false
+            showQualitySheet -> showQualitySheet = false
+            showChapterSheet -> showChapterSheet = false
+            showChrome -> showChrome = false
+            else -> onBack()
+        }
+    }
 
-    // Flatten segments into uniquely keyed items for the continuous vertical reader
+    // Flatten segments into uniquely keyed items for flush continuous vertical Webtoon scrolling
     val feedItems by remember(segments, orderedChapters) {
         derivedStateOf {
             buildList {
@@ -384,7 +422,6 @@ fun ReaderScreen(
                         )
                     }
 
-                    // Show lightweight transition divider between chapters or end-of-series marker
                     val ordIdx = orderedChapters.indexOfFirst { it.id == ch.id }
                     val hasNext = ordIdx in 0 until orderedChapters.lastIndex
                     if (seg.pages.isNotEmpty() || isNovel) {
@@ -415,7 +452,31 @@ fun ReaderScreen(
     val verticalListState = rememberLazyListState()
     var jumpToPageRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
-    // Scroll to exact saved page once for the anchor chapter in vertical mode
+    // Smooth auto-scroll engine for vertical Webtoon mode
+    LaunchedEffect(isAutoScrolling, settings.mode, settings.autoScrollSpeed) {
+        if (!isAutoScrolling || settings.mode != ReaderMode.VERTICAL) return@LaunchedEffect
+        while (isActive && isAutoScrolling) {
+            var lastTime = 0L
+            withFrameNanos { frameTime ->
+                lastTime = frameTime
+            }
+            while (isActive && isAutoScrolling) {
+                val scrolled = withFrameNanos { frameTime ->
+                    val dt = ((frameTime - lastTime) / 1_000_000f).coerceIn(0f, 48f)
+                    lastTime = frameTime
+                    // ~2.2x speed ≈ ~220 px/sec on typical displays
+                    dt * 0.1f * settings.autoScrollSpeed
+                }
+                val consumed = verticalListState.scrollBy(scrolled)
+                if (consumed == 0f && !verticalListState.canScrollForward) {
+                    isAutoScrolling = false
+                    break
+                }
+            }
+        }
+    }
+
+    // Restore exact saved page once in vertical mode
     LaunchedEffect(settings.mode, chapterId, feedItems.size, anchorScrollRestored) {
         if (settings.mode != ReaderMode.VERTICAL || anchorScrollRestored) return@LaunchedEffect
         val anchorSeg = segments.firstOrNull { it.chapter.id == chapterId } ?: return@LaunchedEffect
@@ -444,14 +505,13 @@ fun ReaderScreen(
         }
     }
 
-    // Auto-hide controls immediately whenever user scrolls vertically
+    // Auto-hide overlay controls when user drags/scrolls vertically
     LaunchedEffect(verticalListState.isScrollInProgress, settings.mode) {
         if (settings.mode == ReaderMode.VERTICAL && verticalListState.isScrollInProgress && showChrome) {
             showChrome = false
         }
     }
 
-    // Track visible chapter/page, append next chapter near end, and prefetch upcoming images silently
     val visibleTracking by remember(feedItems) {
         derivedStateOf {
             val info = verticalListState.layoutInfo.visibleItemsInfo
@@ -486,12 +546,12 @@ fun ReaderScreen(
             }
             else -> Unit
         }
-        // Silently append next chapter only when reaching the last 2 items (prevents eager multi-chapter fetches)
+        // Append next chapter smoothly near the bottom
         if (total > 0 && lastVisibleIdx >= total - 2) {
             appendNextChapterIfAvailable()
         }
-        // Strictly adjacent prefetch: next 2 pages ONLY, deduplicated so scrolling never re-enqueues
-        val prefetchRange = (lastVisibleIdx + 1)..(lastVisibleIdx + 2)
+        // Prefetch the next 3 upcoming pages so scrolling never stalls
+        val prefetchRange = (lastVisibleIdx + 1)..(lastVisibleIdx + 3)
         for (idx in prefetchRange) {
             val item = feedItems.getOrNull(idx)
             if (item is ReaderFeedItem.PageItem && prefetchedUrls.add(item.page.imageUrl)) {
@@ -500,6 +560,7 @@ fun ReaderScreen(
                         .data(item.page.imageUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
+                        .allowRgb565(!settings.originalImageQuality)
                         .build()
                 )
             }
@@ -511,17 +572,20 @@ fun ReaderScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        val anchorSegment = segments.firstOrNull { it.chapter.id == chapterId }
-
         if (anchorChapter == null && rawChapters.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = ElectricViolet, strokeWidth = 2.dp)
+                ReaderPercentageLoader(
+                    progressPercent = metadataLoadPercent,
+                    label = strings.loadingPages
+                )
             }
         } else {
             when (settings.mode) {
                 ReaderMode.VERTICAL -> {
                     LazyColumn(
                         state = verticalListState,
+                        contentPadding = PaddingValues(0.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("reader_vertical_list")
@@ -532,7 +596,14 @@ fun ReaderScreen(
                                     ZoomableMangaPage(
                                         page = item.page,
                                         pageNumber = item.pageNumber,
-                                        onCenterTap = { showChrome = !showChrome },
+                                        originalQuality = settings.originalImageQuality,
+                                        onCenterTap = {
+                                            isAutoScrolling = false
+                                            showChrome = !showChrome
+                                        },
+                                        onImageSettled = { pageId ->
+                                            resolvedPageIds[pageId] = true
+                                        },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -543,15 +614,17 @@ fun ReaderScreen(
                                             .background(ObsidianBlack)
                                             .pointerInput(item.key) {
                                                 detectTapGestures { offset ->
-                                                    val inCenter = offset.y in (size.height * 0.25f)..(size.height * 0.75f)
-                                                    if (inCenter) showChrome = !showChrome
+                                                    if (offset.y in (size.height * 0.25f)..(size.height * 0.75f)) {
+                                                        isAutoScrolling = false
+                                                        showChrome = !showChrome
+                                                    }
                                                 }
                                             }
                                             .padding(horizontal = 22.dp, vertical = 72.dp),
                                         verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
                                         Text(
-                                            text = "${strings.chapters} ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}${if (item.chapter.title.isNotBlank()) " · ${item.chapter.title}" else ""}",
+                                            text = "${strings.chapterDropdownLabel} ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}${if (item.chapter.title.isNotBlank()) " · ${item.chapter.title}" else ""}",
                                             style = MaterialTheme.typography.headlineSmall,
                                             color = AuroraCyan
                                         )
@@ -563,25 +636,18 @@ fun ReaderScreen(
                                     }
                                 }
                                 is ReaderFeedItem.LoadingItem -> {
-                                    // Minimal, non-intrusive inline shimmer block
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(if (item.chapterId == chapterId) 420.dp else 120.dp)
-                                            .background(ObsidianBlack),
+                                            .height(if (item.chapterId == chapterId) 420.dp else 110.dp)
+                                            .background(Color.Black),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (item.chapterId == chapterId) {
-                                            CircularProgressIndicator(
-                                                color = ElectricViolet,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                        } else {
+                                        if (item.chapterId != chapterId) {
                                             Text(
                                                 text = "${strings.nextChapterBanner}: ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = AuroraCyan.copy(alpha = 0.75f)
+                                                color = AuroraCyan.copy(alpha = 0.78f)
                                             )
                                         }
                                     }
@@ -591,14 +657,12 @@ fun ReaderScreen(
                                     ReaderDiagnosticErrorCard(
                                         title = strings.diagnosticErrorTitle,
                                         message = item.message,
-                                        chapterLabel = "${strings.chapters} ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}",
+                                        chapterLabel = "${strings.chapterDropdownLabel} ${ChapterOrdering.formatNumber(item.chapter.chapterNumber)}",
                                         retryLabel = strings.retry,
                                         externalUrl = item.chapter.externalUrl,
                                         externalLabel = strings.openExternalChapter,
                                         onRetry = { loadSegmentPages(item.chapter, forceRefresh = true) },
-                                        onOpenExternal = { url ->
-                                            runCatching { uriHandler.openUri(url) }
-                                        }
+                                        onOpenExternal = { url -> runCatching { uriHandler.openUri(url) } }
                                     )
                                 }
                                 is ReaderFeedItem.ChapterDividerItem -> {
@@ -670,9 +734,7 @@ fun ReaderScreen(
                             }
                         }
                         pagedPages.isEmpty() && isAnchorLoading -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = ElectricViolet, strokeWidth = 2.dp)
-                            }
+                            Box(modifier = Modifier.fillMaxSize())
                         }
                         pagedPages.isEmpty() -> {
                             val uriHandler = LocalUriHandler.current
@@ -680,14 +742,12 @@ fun ReaderScreen(
                                 ReaderDiagnosticErrorCard(
                                     title = strings.diagnosticErrorTitle,
                                     message = anchorErr ?: strings.noPagesAvailable,
-                                    chapterLabel = anchorChapter?.let { "${strings.chapters} ${ChapterOrdering.formatNumber(it.chapterNumber)}" }.orEmpty(),
+                                    chapterLabel = anchorChapter?.let { "${strings.chapterDropdownLabel} ${ChapterOrdering.formatNumber(it.chapterNumber)}" }.orEmpty(),
                                     retryLabel = strings.retry,
                                     externalUrl = anchorChapter?.externalUrl.orEmpty(),
                                     externalLabel = strings.openExternalChapter,
                                     onRetry = { anchorChapter?.let { loadSegmentPages(it, forceRefresh = true) } },
-                                    onOpenExternal = { url ->
-                                        runCatching { uriHandler.openUri(url) }
-                                    }
+                                    onOpenExternal = { url -> runCatching { uriHandler.openUri(url) } }
                                 )
                             }
                         }
@@ -703,8 +763,7 @@ fun ReaderScreen(
                                     activePage = pagerState.currentPage + 1
                                     activeTotalPages = pagedPages.size
                                     viewModel.markChapterRead(chapterId)
-                                    // Strictly adjacent page prefetch (+/- 1 page only), deduplicated
-                                    for (offset in listOf(1, -1)) {
+                                    for (offset in listOf(1, 2, -1)) {
                                         val adj = pagedPages.getOrNull(pagerState.currentPage + offset)
                                         if (adj != null && prefetchedUrls.add(adj.imageUrl)) {
                                             context.imageLoader.enqueue(
@@ -712,11 +771,11 @@ fun ReaderScreen(
                                                     .data(adj.imageUrl)
                                                     .memoryCachePolicy(CachePolicy.ENABLED)
                                                     .diskCachePolicy(CachePolicy.ENABLED)
+                                                    .allowRgb565(!settings.originalImageQuality)
                                                     .build()
                                             )
                                         }
                                     }
-                                    // Prefetch next chapter metadata only on the very last page
                                     if (pagerState.currentPage == pagedPages.lastIndex && nextChapter != null) {
                                         viewModel.prefetchChapterPages(nextChapter.id)
                                     }
@@ -741,12 +800,13 @@ fun ReaderScreen(
                                             ZoomableMangaPage(
                                                 page = pagedPages[index],
                                                 pageNumber = index + 1,
+                                                originalQuality = settings.originalImageQuality,
                                                 onCenterTap = { showChrome = !showChrome },
+                                                onImageSettled = { pageId -> resolvedPageIds[pageId] = true },
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
                                     }
-                                    // Subtle end-of-chapter quick jump pill on the last page
                                     if (pagerState.currentPage == pagedPages.lastIndex && !showChrome) {
                                         Surface(
                                             onClick = { nextChapter?.let { onSwitchChapter(it.id, 1) } },
@@ -756,7 +816,7 @@ fun ReaderScreen(
                                             modifier = Modifier
                                                 .align(Alignment.BottomCenter)
                                                 .navigationBarsPadding()
-                                                .padding(bottom = 20.dp)
+                                                .padding(bottom = 44.dp)
                                                 .testTag("reader_paged_next_pill")
                                         ) {
                                             Text(
@@ -777,196 +837,81 @@ fun ReaderScreen(
             }
         }
 
-        // Top HUD (clean, uncrowded)
+        // Center % Circular Loader (shown while fetching chapter metadata / first image)
+        AnimatedVisibility(
+            visible = showCenterPercentLoader,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ReaderPercentageLoader(
+                progressPercent = loaderPercent,
+                label = strings.loadingPages
+            )
+        }
+
+        // Tiny very transparent bottom-center page pill during normal reading
+        AnimatedVisibility(
+            visible = !showChrome && activeTotalPages > 0 && !showCenterPercentLoader,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            ReaderBottomPagePill(
+                currentPage = activePage.coerceIn(1, activeTotalPages.coerceAtLeast(1)),
+                totalPages = activeTotalPages.coerceAtLeast(1)
+            )
+        }
+
+        // Semi-transparent Dark Overlay Top Bar (RTL right→left)
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Surface(
-                color = ObsidianBlack.copy(alpha = 0.90f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("reader_back_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
+            ReaderTopOverlayBar(
+                mangaTitle = manga?.title.orEmpty(),
+                chapterNumberText = activeChapter?.let { ChapterOrdering.formatNumber(it.chapterNumber) }.orEmpty(),
+                chapterDropdownLabel = strings.chapterDropdownLabel,
+                isAutoScrolling = isAutoScrolling,
+                isVerticalMode = settings.mode == ReaderMode.VERTICAL,
+                originalQuality = settings.originalImageQuality,
+                onBack = onBack,
+                onOpenChapters = { showChapterSheet = true },
+                onOpenSettings = { showSettingsSheet = true },
+                onToggleAutoScroll = {
+                    if (settings.mode == ReaderMode.VERTICAL) {
+                        val nextState = !isAutoScrolling
+                        isAutoScrolling = nextState
+                        if (nextState) showChrome = false
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    ) {
-                        Text(
-                            text = manga?.title.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (activeChapter != null) {
-                            Text(
-                                text = "${strings.chapters} ${ChapterOrdering.formatNumber(activeChapter.chapterNumber)} · $activePage/$activeTotalPages",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AuroraCyan,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    IconButton(onClick = { showChapterSheet = true }, modifier = Modifier.testTag("reader_chapters_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = stringResource(R.string.cd_chapters), tint = Color.White)
-                    }
-                    IconButton(onClick = { showReportDialog = true }, modifier = Modifier.testTag("reader_report_button")) {
-                        Icon(Icons.Rounded.Flag, contentDescription = stringResource(R.string.cd_report), tint = StatusAmber)
-                    }
-                }
-            }
+                },
+                onOpenQuality = { showQualitySheet = true }
+            )
         }
 
-        // Bottom Controls HUD
+        // Semi-transparent Dark Overlay Bottom Bar (Slider + 2 circular nav buttons)
         AnimatedVisibility(
             visible = showChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Surface(
-                color = ObsidianBlack.copy(alpha = 0.92f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (activeTotalPages > 1) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "$activePage / $activeTotalPages",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AuroraCyan
-                            )
-                            Slider(
-                                value = activePage.coerceIn(1, activeTotalPages).toFloat(),
-                                onValueChange = { next ->
-                                    val target = next.toInt().coerceIn(1, activeTotalPages)
-                                    activePage = target
-                                    jumpToPageRequest = activeChapterId to target
-                                },
-                                valueRange = 1f..activeTotalPages.coerceAtLeast(1).toFloat(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = ElectricViolet,
-                                    activeTrackColor = ElectricViolet
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("reader_page_slider")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            ReaderMode.VERTICAL to strings.readerVertical,
-                            ReaderMode.RTL_PAGED to strings.readerRtl,
-                            ReaderMode.LTR_PAGED to strings.readerLtr
-                        ).forEach { (mode, label) ->
-                            FilterChip(
-                                selected = settings.mode == mode,
-                                onClick = { viewModel.setReaderMode(mode) },
-                                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("reader_mode_${mode.key}")
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Brightness6,
-                            contentDescription = stringResource(R.string.cd_brightness),
-                            tint = StatusAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Slider(
-                            value = brightnessOverride,
-                            onValueChange = {
-                                applyCustomBrightness = true
-                                brightnessOverride = it
-                                viewModel.setBrightness(it)
-                            },
-                            valueRange = 0.08f..1f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            onClick = { prevChapter?.let { onSwitchChapter(it.id, 1) } },
-                            enabled = prevChapter != null,
-                            shape = RoundedCornerShape(10.dp),
-                            color = ElevatedObsidian,
-                            border = BorderStroke(1.dp, HairlineSlate),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("reader_prev_chapter")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(4.dp))
-                                Text(strings.prevChapter, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Surface(
-                            onClick = { nextChapter?.let { onSwitchChapter(it.id, 1) } },
-                            enabled = nextChapter != null,
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (nextChapter != null) ElectricViolet else ElevatedObsidian,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("reader_next_chapter")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(strings.nextChapter, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.size(4.dp))
-                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
+            ReaderBottomOverlayBar(
+                currentPage = activePage,
+                totalPages = activeTotalPages,
+                hasPrevChapter = prevChapter != null,
+                hasNextChapter = nextChapter != null,
+                prevContentDesc = strings.prevChapter,
+                nextContentDesc = strings.nextChapter,
+                onPrevChapter = { prevChapter?.let { onSwitchChapter(it.id, 1) } },
+                onNextChapter = { nextChapter?.let { onSwitchChapter(it.id, 1) } },
+                onJumpToPage = { target ->
+                    activePage = target
+                    jumpToPageRequest = activeChapterId to target
                 }
-            }
+            )
         }
     }
 
@@ -978,113 +923,47 @@ fun ReaderScreen(
                 ascending = chapterSortAsc
             )
         }
-        ModalBottomSheet(
-            onDismissRequest = { showChapterSheet = false },
-            containerColor = ElevatedObsidian
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${strings.chapters} (${sheetChapters.size})",
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Surface(
-                        onClick = { viewModel.setChapterSortAscending(!chapterSortAsc) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = ObsidianBlack,
-                        border = BorderStroke(1.dp, HairlineSlate),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("reader_sheet_sort_toggle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Rounded.SwapVert, contentDescription = null, tint = AuroraCyan, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = if (chapterSortAsc) strings.sortOldestFirst else strings.sortNewestFirst,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AuroraCyan
-                            )
-                        }
-                    }
-                }
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                ) {
-                    items(sheetChapters, key = { it.id }) { ch ->
-                        val isCurrent = ch.id == activeChapterId
-                        val isRead = ch.id in readChapterIds
-                        Surface(
-                            onClick = {
-                                showChapterSheet = false
-                                onSwitchChapter(ch.id, 1)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = when {
-                                isCurrent -> ElectricViolet.copy(alpha = 0.25f)
-                                isRead -> ObsidianBlack.copy(alpha = 0.65f)
-                                else -> ObsidianBlack
-                            },
-                            border = BorderStroke(1.dp, if (isCurrent) ElectricViolet else HairlineSlate),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("reader_sheet_ch_${ch.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (isRead) {
-                                        Icon(
-                                            Icons.Rounded.CheckCircle,
-                                            contentDescription = strings.chapterReadBadge,
-                                            tint = StatusEmerald,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = "${strings.chapters} ${ChapterOrdering.formatNumber(ch.chapterNumber)}${if (ch.title.isNotBlank()) " · ${ch.title}" else ""}",
-                                        color = if (isRead && !isCurrent) Color.White.copy(alpha = 0.72f) else Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = "${ch.pagesCount}p",
-                                    color = AuroraCyan,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-        }
+        ReaderChapterBottomSheet(
+            strings = strings,
+            chapters = sheetChapters,
+            activeChapterId = activeChapterId,
+            readChapterIds = readChapterIds,
+            downloadedChapterIds = downloadedChapterIds,
+            chapterSortAsc = chapterSortAsc,
+            onToggleSort = { viewModel.setChapterSortAscending(!chapterSortAsc) },
+            onSelectChapter = { selectedId ->
+                showChapterSheet = false
+                onSwitchChapter(selectedId, 1)
+            },
+            onDismiss = { showChapterSheet = false }
+        )
+    }
+
+    if (showSettingsSheet) {
+        ReaderSettingsSheet(
+            strings = strings,
+            currentMode = settings.mode,
+            brightness = brightnessOverride,
+            autoScrollSpeed = settings.autoScrollSpeed,
+            onSelectMode = { viewModel.setReaderMode(it) },
+            onChangeBrightness = {
+                applyCustomBrightness = true
+                brightnessOverride = it
+                viewModel.setBrightness(it)
+            },
+            onChangeAutoScrollSpeed = { viewModel.setAutoScrollSpeed(it) },
+            onOpenReport = { showReportDialog = true },
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showQualitySheet) {
+        ReaderImageQualitySheet(
+            strings = strings,
+            originalQuality = settings.originalImageQuality,
+            onSelectQuality = { viewModel.setOriginalImageQuality(it) },
+            onDismiss = { showQualitySheet = false }
+        )
     }
 
     if (showReportDialog) {
@@ -1117,7 +996,7 @@ private fun ChapterTransitionDivider(
         modifier = Modifier
             .fillMaxWidth()
             .background(ObsidianBlack)
-            .padding(horizontal = 20.dp, vertical = 28.dp),
+            .padding(horizontal = 20.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1230,22 +1109,34 @@ private fun ReaderDiagnosticErrorCard(
 private fun ZoomableMangaPage(
     page: ChapterPageEntity,
     pageNumber: Int,
+    originalQuality: Boolean,
     onCenterTap: () -> Unit,
+    onImageSettled: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var scale by remember(page.id) { mutableFloatStateOf(1f) }
     var offset by remember(page.id) { mutableStateOf(Offset.Zero) }
     var retryToken by remember(page.id) { mutableIntStateOf(0) }
+
+    val imageRequest = remember(page.imageUrl, retryToken, originalQuality) {
+        ImageRequest.Builder(context)
+            .data("${page.imageUrl}${if (retryToken > 0) "?r=$retryToken" else ""}")
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .allowRgb565(!originalQuality)
+            .crossfade(false)
+            .build()
+    }
 
     Box(
         modifier = modifier
             .pointerInput(page.id) {
                 detectTapGestures(
                     onTap = { tapOffset ->
-                        // Only center vertical band toggles reader controls
                         val h = size.height.coerceAtLeast(1)
                         val relY = tapOffset.y / h.toFloat()
-                        if (relY in 0.25f..0.75f) {
+                        if (relY in 0.22f..0.78f) {
                             onCenterTap()
                         }
                     },
@@ -1280,16 +1171,17 @@ private fun ZoomableMangaPage(
         contentAlignment = Alignment.Center
     ) {
         SubcomposeAsyncImage(
-            model = "${page.imageUrl}${if (retryToken > 0) "?r=$retryToken" else ""}",
+            model = imageRequest,
             contentDescription = "${stringResource(R.string.cd_manga_page)} $pageNumber",
             contentScale = ContentScale.FillWidth,
+            onSuccess = { onImageSettled(page.id) },
+            onError = { onImageSettled(page.id) },
             loading = {
-                // Subtle dark placeholder instead of loud spinner wall mid-scroll
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(380.dp)
-                        .background(ElevatedObsidian.copy(alpha = 0.45f))
+                        .height(340.dp)
+                        .background(Color.Black)
                 )
             },
             error = { errorState ->

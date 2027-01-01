@@ -56,7 +56,7 @@ data class LibraryFilter(
     val status: String? = null,
     val contentType: String? = null, // null | manga | novel
     val originCountry: String? = null, // null | JP | KR | CN
-    val arabicOnly: Boolean = false,
+    val arabicOnly: Boolean = true,
     val sort: LibrarySort = LibrarySort.LATEST,
     val pageLimit: Int = 24
 )
@@ -98,7 +98,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val arabicOnlyPreference: StateFlow<Boolean> = repository.preferences.arabicOnlyFilter
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val downloadedChapterIds: StateFlow<Set<String>> = repository.observeDownloadedChapterIds()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val allManga: StateFlow<List<MangaEntity>> = repository.allManga
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -180,6 +183,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     private val _bulkSyncProgress = MutableStateFlow<String?>(null)
     val bulkSyncProgress: StateFlow<String?> = _bulkSyncProgress.asStateFlow()
+
+    private val _chapterDownloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val chapterDownloadProgress: StateFlow<Map<String, Float>> = _chapterDownloadProgress.asStateFlow()
+
+    private val _isBatchDownloading = MutableStateFlow(false)
+    val isBatchDownloading: StateFlow<Boolean> = _isBatchDownloading.asStateFlow()
 
     private var lastOAuthLaunchMs: Long = 0L
 
@@ -326,6 +335,14 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch { repository.preferences.setBrightness(value) }
     }
 
+    fun setAutoScrollSpeed(speed: Float) {
+        viewModelScope.launch { repository.preferences.setAutoScrollSpeed(speed) }
+    }
+
+    fun setOriginalImageQuality(original: Boolean) {
+        viewModelScope.launch { repository.preferences.setOriginalImageQuality(original) }
+    }
+
     fun updateSearchQuery(query: String) {
         _libraryFilter.value = _libraryFilter.value.copy(query = query, pageLimit = 24)
     }
@@ -357,6 +374,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun markChapterRead(chapterId: String) {
         viewModelScope.launch { repository.markChapterRead(currentUserId(), chapterId) }
+    }
+
+    fun toggleChapterRead(chapterId: String) {
+        viewModelScope.launch { repository.toggleChapterRead(currentUserId(), chapterId) }
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -852,7 +873,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         limit: Int,
         offset: Int,
         publishImmediately: Boolean,
-        arabicOnly: Boolean = false
+        arabicOnly: Boolean = true
     ) {
         if (_isBusy.value) return
         viewModelScope.launch {
@@ -896,7 +917,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         limit: Int,
         offset: Int,
         publishImmediately: Boolean,
-        arabicOnly: Boolean = false
+        arabicOnly: Boolean = true
     ) = bulkImportFromSource(
         adapterType = "mangadex",
         query = query,
@@ -980,7 +1001,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun syncChaptersForManga(
         manga: MangaEntity,
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = false,
         silentIfNone: Boolean = false
     ) {
@@ -1022,7 +1043,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun syncNewChaptersForAllManga(
-        arabicOnly: Boolean = false,
+        arabicOnly: Boolean = true,
         allowEnglishFallback: Boolean = true,
         backfillMissing: Boolean = false
     ) {
@@ -1084,6 +1105,59 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         if (chapterId.isBlank()) return
         viewModelScope.launch {
             repository.prefetchChapterPages(chapterId)
+        }
+    }
+
+    fun downloadChapterPages(chapterId: String) {
+        if (chapterId.isBlank() || chapterId in _chapterDownloadProgress.value) return
+        viewModelScope.launch(syncExceptionHandler) {
+            _chapterDownloadProgress.value = _chapterDownloadProgress.value + (chapterId to 0.05f)
+            val result = repository.cacheChapterPagesWithProgress(
+                chapterId = chapterId,
+                originalQuality = readerSettings.value.originalImageQuality,
+                onProgress = { pct ->
+                    _chapterDownloadProgress.value = _chapterDownloadProgress.value + (chapterId to pct)
+                }
+            )
+            _chapterDownloadProgress.value = _chapterDownloadProgress.value - chapterId
+            result.onSuccess { count ->
+                _uiMessage.value = "✓ تم حفظ $count صفحة للفصل للقراءة السريعة."
+            }.onFailure { err ->
+                _uiMessage.value = "✗ ${err.message ?: "تعذر تحميل الفصل"}"
+            }
+        }
+    }
+
+    fun downloadChaptersBatch(chapterIds: List<String>) {
+        val pending = chapterIds.filter { it.isNotBlank() && it !in downloadedChapterIds.value && it !in _chapterDownloadProgress.value }
+        if (pending.isEmpty() || _isBatchDownloading.value) {
+            if (pending.isEmpty() && chapterIds.isNotEmpty()) {
+                _uiMessage.value = "✓ الفصول المحددة محمّلة مسبقاً."
+            }
+            return
+        }
+        viewModelScope.launch(syncExceptionHandler) {
+            _isBatchDownloading.value = true
+            var ok = 0
+            var fail = 0
+            for (chId in pending) {
+                _chapterDownloadProgress.value = _chapterDownloadProgress.value + (chId to 0.05f)
+                val res = repository.cacheChapterPagesWithProgress(
+                    chapterId = chId,
+                    originalQuality = readerSettings.value.originalImageQuality,
+                    onProgress = { pct ->
+                        _chapterDownloadProgress.value = _chapterDownloadProgress.value + (chId to pct)
+                    }
+                )
+                _chapterDownloadProgress.value = _chapterDownloadProgress.value - chId
+                if (res.isSuccess) ok++ else fail++
+            }
+            _isBatchDownloading.value = false
+            _uiMessage.value = if (fail == 0) {
+                "✓ اكتمل تحميل $ok فصل بنجاح."
+            } else {
+                "تم تحميل $ok فصل · تعذر $fail فصل."
+            }
         }
     }
 

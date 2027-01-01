@@ -546,15 +546,20 @@ fun MangaDexBulkImportDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (selectedAdapter == "mangadex") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = arabicOnly,
-                            onCheckedChange = { arabicOnly = it },
-                            modifier = Modifier.testTag("mdx_arabic_only_checkbox")
-                        )
-                        Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = arabicOnly,
+                        onCheckedChange = { arabicOnly = it },
+                        modifier = Modifier.testTag("mdx_arabic_only_checkbox")
+                    )
+                    Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (isMetadataOnly) {
+                    Text(
+                        text = strings.arabicOnlySourceHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
@@ -585,7 +590,7 @@ fun MangaDexBulkImportDialog(
                         limit,
                         offset,
                         publishImmediately,
-                        if (selectedAdapter == "mangadex") arabicOnly else false
+                        arabicOnly
                     )
                 },
                 modifier = Modifier.testTag("mdx_confirm_import_btn")
