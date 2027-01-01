@@ -22,7 +22,7 @@ data class ImportFetchResult(
 /**
  * Authorized External Source Importer.
  * Supports:
- * 1) MangaDex API (priority for Arabic-translated content)
+ * 1) MangaDex API (Arabic + English with automatic fallback)
  * 2) AniList / Jikan (metadata-only fallback)
  * 3) Internet Archive Public Domain Comics / Gutendex / Authorized JSON feeds
  * Never scrapes protected sites or fabricates mock entries.
@@ -103,7 +103,8 @@ class SourceImporterEngine(
     suspend fun fetchPendingFromSource(
         source: SourceEntity,
         jobId: String,
-        limit: Int = 12
+        limit: Int = 12,
+        arabicOnly: Boolean = false
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         if (!source.termsConfirmed) {
             return@withContext ImportFetchResult(
@@ -112,13 +113,13 @@ class SourceImporterEngine(
             )
         }
         return@withContext when (source.adapterType.trim().lowercase()) {
-            "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit, arabicOnly = true)
+            "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit, arabicOnly = arabicOnly)
             JikanSourceClient.ADAPTER_TYPE -> {
-                val res = jikanClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = true))
+                val res = jikanClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = arabicOnly))
                 ImportFetchResult(res.items, res.errorMessage)
             }
             AniListSourceClient.ADAPTER_TYPE -> {
-                val res = aniListClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = true))
+                val res = aniListClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = arabicOnly))
                 ImportFetchResult(res.items, res.errorMessage)
             }
             "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
@@ -216,7 +217,7 @@ class SourceImporterEngine(
         sort: String = "followedCount",
         limit: Int = 20,
         offset: Int = 0,
-        arabicOnly: Boolean = true
+        arabicOnly: Boolean = false
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         val result = mangaDexClient.searchManga(
             query = query,
@@ -226,7 +227,7 @@ class SourceImporterEngine(
             sort = sort,
             limit = limit,
             offset = offset,
-            availableTranslatedLanguages = if (arabicOnly) listOf("ar") else emptyList()
+            availableTranslatedLanguages = if (arabicOnly) listOf("ar") else listOf("ar", "en")
         )
         return@withContext result.fold(
             onSuccess = { search ->
