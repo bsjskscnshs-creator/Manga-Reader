@@ -202,7 +202,9 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val history by viewModel.readingHistory.collectAsStateWithLifecycle(initialValue = null)
     val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
     val session by viewModel.session.collectAsStateWithLifecycle(initialValue = StoredSession())
-    val syncState by viewModel.syncState.collectAsStateWithLifecycle(initialValue = SyncState())
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle(
+        initialValue = remember { object : SyncState {} }
+    )
     val readerSettings by viewModel.readerSettings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val sources by viewModel.sources.collectAsStateWithLifecycle(initialValue = emptyList())
     val pendingItems by viewModel.pendingItems.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -503,4 +505,3 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
         }
     }
 }
-
