@@ -150,10 +150,11 @@ class MangaRepository(
     fun observeManga(id: String): Flow<MangaEntity?> = mangaDao.observeMangaById(id)
     fun observeChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeApprovedForManga(mangaId)
     fun observeAllChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeAllForManga(mangaId)
-    fun observeChapterCountsByManga(): Flow> =
-        chapterDao.observeApprovedChapterCountsByManga().map { list ->
-            list.associate { it.mangaId to it.count }
-        }
+    fun observeChapterCountsByManga(): Flow<Map<String, Int>> =
+    chapterDao.observeApprovedChapterCountsByManga().map { list ->
+        list.associate { it.mangaId to it.count }
+    }
+
     fun observeReadChapterIds(userId: String): Flow<Set<String>> = preferences.observeReadChapterIds(userId)
     suspend fun markChapterRead(userId: String, chapterId: String) {
         preferences.markChapterRead(userId, chapterId)
