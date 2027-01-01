@@ -150,7 +150,7 @@ class MangaRepository(
     fun observeManga(id: String): Flow<MangaEntity?> = mangaDao.observeMangaById(id)
     fun observeChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeApprovedForManga(mangaId)
     fun observeAllChapters(mangaId: String): Flow<List<ChapterEntity>> = chapterDao.observeAllForManga(mangaId)
-    fun observeChapterCountsByManga(): Flow<Map<String, Int>> =
+    fun observeChapterCountsByManga(): Flow> =
     chapterDao.observeApprovedChapterCountsByManga().map { list ->
         list.associate { it.mangaId to it.count }
     }
@@ -812,6 +812,22 @@ class MangaRepository(
             }
         }
     }
+
+    suspend fun verifySignupOtp(email: String, token: String, displayName: String = ""): Result<StoredSession> {
+        val res = supabase.verifySignupOtp(email, token)
+        return res.mapCatching { auth ->
+            val session = finalizeAuthSession(auth)
+            val cleanName = displayName.trim()
+            if (cleanName.isNotBlank() && session.displayName.isBlank()) {
+                runCatching { updateProfile(cleanName, session.bio, session.avatarUrl) }
+                    .getOrNull() ?: session
+            } else {
+                session
+            }
+        }
+    }
+
+    suspend fun resendSignupOtp(email: String): Result<Unit> = supabase.resendSignupOtp(email)
 
     suspend fun resetPassword(email: String): Result<Unit> = supabase.resetPassword(email)
 
