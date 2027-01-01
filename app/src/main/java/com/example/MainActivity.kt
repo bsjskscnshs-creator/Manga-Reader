@@ -213,6 +213,7 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
     val authSettingsStatus by viewModel.authSettingsStatus.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val authInfoMessage by viewModel.authInfoMessage.collectAsStateWithLifecycle()
+    val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsStateWithLifecycle()
     val profileSaveError by viewModel.profileSaveError.collectAsStateWithLifecycle()
     val profileSavedToken by viewModel.profileSavedToken.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
@@ -428,16 +429,20 @@ private fun MyMangaAppRoot(viewModel: MainViewModel) {
                                 isBusy = isBusy,
                                 authError = authError,
                                 authInfoMessage = authInfoMessage,
+                                pendingVerificationEmail = pendingVerificationEmail,
                                 profileSaveError = profileSaveError,
                                 profileSavedToken = profileSavedToken,
                                 onClearAuthError = viewModel::clearAuthError,
                                 onClearAuthInfo = viewModel::clearAuthInfoMessage,
+                                onClearPendingVerification = viewModel::clearPendingVerification,
                                 onClearProfileError = viewModel::clearProfileSaveError,
                                 onRetrySync = { viewModel.checkConnection() },
                                 onSignIn = viewModel::signIn,
                                 onGoogleSignIn = viewModel::signInWithGoogle,
                                 onGoogleBrowserSignIn = viewModel::signInWithGoogleBrowser,
                                 onSignUp = viewModel::signUp,
+                                onVerifySignupOtp = viewModel::verifySignupOtp,
+                                onResendSignupOtp = viewModel::resendSignupOtp,
                                 onResetPassword = viewModel::resetPassword,
                                 onSignOut = viewModel::signOut,
                                 onUpdateProfile = viewModel::updateProfileWithAvatar,
