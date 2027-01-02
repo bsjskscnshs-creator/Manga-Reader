@@ -18,6 +18,7 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.ChapterEntity
 import com.example.data.local.ChapterPageEntity
 import com.example.data.local.CommentEntity
+import com.example.data.local.CommentReactionEntity
 import com.example.data.local.FavoriteEntity
 import com.example.data.local.ImportJobEntity
 import com.example.data.local.MangaEntity
@@ -157,6 +158,16 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     private val _authInfoMessage = MutableStateFlow<String?>(null)
     val authInfoMessage: StateFlow<String?> = _authInfoMessage.asStateFlow()
 
+    private val _pendingVerificationEmail = MutableStateFlow<String?>(null)
+    val pendingVerificationEmail: StateFlow<String?> = _pendingVerificationEmail.asStateFlow()
+
+    private val _pendingVerificationDisplayName = MutableStateFlow("")
+    val pendingVerificationDisplayName: StateFlow<String> = _pendingVerificationDisplayName.asStateFlow()
+
+    private val _otpCooldownSeconds = MutableStateFlow(0)
+    val otpCooldownSeconds: StateFlow<Int> = _otpCooldownSeconds.asStateFlow()
+    private var otpCooldownJob: kotlinx.coroutines.Job? = null
+
     private val _profileSaveError = MutableStateFlow<String?>(null)
     val profileSaveError: StateFlow<String?> = _profileSaveError.asStateFlow()
 
@@ -226,7 +237,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     init {
         viewModelScope.launch(syncExceptionHandler) {
             try {
-                // Wait for DataStore to emit the persisted session before rendering guest vs signed-in UI
                 repository.preferences.session.first()
                 val savedArabicOnly = repository.preferences.arabicOnlyFilter.first()
                 _libraryFilter.value = _libraryFilter.value.copy(arabicOnly = savedArabicOnly)
@@ -239,7 +249,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             }
             runCatching { repository.ensureDefaultCategories() }
             runCatching { repository.checkSupabaseAndSync() }
-            // Periodic background sync check every 15 minutes while app is alive
             while (isActive) {
                 delay(15 * 60_000L)
                 runCatching { repository.checkSupabaseAndSync() }
@@ -258,6 +267,25 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun clearAuthInfoMessage() {
         _authInfoMessage.value = null
+    }
+
+    private fun startOtpCooldown(seconds: Int = 60) {
+        otpCooldownJob?.cancel()
+        _otpCooldownSeconds.value = seconds.coerceAtLeast(0)
+        otpCooldownJob = viewModelScope.launch {
+            while (_otpCooldownSeconds.value > 0) {
+                delay(1000L)
+                _otpCooldownSeconds.value = (_otpCooldownSeconds.value - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
+    fun clearPendingVerification() {
+        otpCooldownJob?.cancel()
+        otpCooldownJob = null
+        _otpCooldownSeconds.value = 0
+        _pendingVerificationEmail.value = null
+        _pendingVerificationDisplayName.value = ""
     }
 
     fun clearProfileSaveError() {
@@ -279,7 +307,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 val ping = repository.checkSupabaseAndSync()
                 val settings = repository.authSettingsStatus.value
                 if (ping.ok || ping.isPermissionDenied) {
-                    // Supabase Auth settings & API key are confirmed valid — clear any stale missing-key warnings.
                     val err = _authError.value.orEmpty()
                     if (err.contains("SUPABASE_ANON_KEY") || err.contains("غير مضاف")) {
                         _authError.value = null
@@ -309,7 +336,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch(syncExceptionHandler) {
             _isRefreshing.value = true
             try {
-                // Every user reads exclusively from Supabase; never trigger external MangaDex sync for regular readers
                 repository.checkSupabaseAndSync()
                 val queued = if (session.value.isDeveloperAuthorized) {
                     repository.syncEnabledSources(respectSchedule = true)
@@ -401,6 +427,8 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         repository.observeHistoryForManga(currentUserId(), mangaId)
     fun observeUserRating(mangaId: String): Flow<RatingEntity?> = repository.observeUserRating(currentUserId(), mangaId)
     fun observeComments(mangaId: String): Flow<List<CommentEntity>> = repository.observeComments(mangaId)
+    fun observeCommentReactions(mangaId: String): Flow<List<CommentReactionEntity>> =
+        repository.observeCommentReactionsForManga(mangaId)
 
     fun recordView(mangaId: String) {
         viewModelScope.launch { repository.recordMangaView(mangaId) }
@@ -443,15 +471,50 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch { repository.submitRating(currentUserId(), mangaId, score) }
     }
 
-    fun postComment(mangaId: String, body: String) {
-        viewModelScope.launch {
-            val author = session.value.displayName.ifBlank { session.value.email.substringBefore("@").ifBlank { "Reader" } }
-            repository.addComment(currentUserId(), author, mangaId, body)
+    fun refreshCommentsFromSupabase(mangaId: String) {
+        if (mangaId.isBlank()) return
+        viewModelScope.launch(syncExceptionHandler) {
+            repository.syncCommentsForManga(mangaId)
+        }
+    }
+
+    fun postComment(mangaId: String, body: String, chapterId: String? = null, parentId: String? = null) {
+        viewModelScope.launch(syncExceptionHandler) {
+            val author = session.value.displayName.ifBlank { session.value.email.substringBefore("@").ifBlank { "قارئ" } }
+            repository.addComment(
+                userId = currentUserId(),
+                authorName = author,
+                mangaId = mangaId,
+                body = body,
+                chapterId = chapterId,
+                parentId = parentId
+            )
+        }
+    }
+
+    fun toggleCommentReaction(commentId: String, reaction: String) {
+        viewModelScope.launch(syncExceptionHandler) {
+            repository.toggleCommentReaction(currentUserId(), commentId, reaction)
         }
     }
 
     fun deleteComment(commentId: String) {
-        viewModelScope.launch { repository.deleteComment(commentId) }
+        viewModelScope.launch(syncExceptionHandler) { repository.deleteComment(commentId) }
+    }
+
+    fun reportComment(mangaId: String, mangaTitle: String, comment: CommentEntity, reason: String) {
+        viewModelScope.launch(syncExceptionHandler) {
+            repository.submitReport(
+                userId = currentUserId(),
+                mangaId = mangaId,
+                mangaTitle = mangaTitle,
+                chapterId = comment.chapterId,
+                chapterNumber = null,
+                reportType = "comment_abuse",
+                description = "بلاغ على تعليق (${comment.authorName}): ${comment.body.take(120)} | السبب: $reason"
+            )
+            _uiMessage.value = "تم إرسال البلاغ على التعليق للمراجعة."
+        }
     }
 
     fun submitReport(
@@ -477,7 +540,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch { repository.markAllNotificationsRead(currentUserId()) }
     }
 
-    // AUTH — sends requests directly to Supabase, prevents double-taps, and surfaces Arabic error messages
     fun signIn(email: String, password: String) {
         if (_isBusy.value) return
         viewModelScope.launch {
@@ -486,6 +548,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             _authInfoMessage.value = null
             repository.signIn(email, password)
                 .onSuccess {
+                    clearPendingVerification()
                     val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
                     _uiMessage.value = "✓ تم تسجيل الدخول: ${it.email}$roleNote"
                 }
@@ -530,6 +593,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 is GoogleCredentialResult.Success -> {
                     repository.signInWithGoogle(credResult.idToken, credResult.rawNonce)
                         .onSuccess {
+                            clearPendingVerification()
                             val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
                             _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
                         }
@@ -551,7 +615,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                     _isBusy.value = false
                 }
                 is GoogleCredentialResult.NoCredentials -> {
-                    // Never show a confusing red error banner before attempting Chrome OAuth fallback.
                     Log.w(GoogleSignInHelper.LOG_TAG, "No Google credentials available in Credential Manager | detail=${credResult.detail}")
                     val liveSettings = ensureGoogleProviderEnabled()
                     if (liveSettings.reachable && !liveSettings.googleEnabled) {
@@ -595,9 +658,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    /**
-     * Explicit Chrome Custom Tabs OAuth sign-in using Supabase PKCE S256 (independent of APK SHA-1).
-     */
     fun signInWithGoogleBrowser(activity: Activity) {
         if (_isBusy.value) return
         _authError.value = null
@@ -638,6 +698,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             _authInfoMessage.value = null
             repository.handleOAuthCallback(uri)
                 .onSuccess {
+                    clearPendingVerification()
                     val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
                     _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
                 }
@@ -656,16 +717,86 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
 
     fun signUp(email: String, password: String, displayName: String, confirmEmailHint: String) {
         if (_isBusy.value) return
+        val normalizedEmail = email.trim()
+        val normalizedName = displayName.trim()
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
             _authInfoMessage.value = null
-            repository.signUp(email, password, displayName)
+            repository.signUp(normalizedEmail, password, normalizedName)
                 .onSuccess { immediate ->
-                    _uiMessage.value = if (immediate) "✓ تم إنشاء الحساب والدخول: $email" else confirmEmailHint
+                    if (immediate) {
+                        clearPendingVerification()
+                        _uiMessage.value = "✓ تم إنشاء الحساب والدخول: $normalizedEmail"
+                    } else {
+                        _pendingVerificationEmail.value = normalizedEmail
+                        _pendingVerificationDisplayName.value = normalizedName
+                        _authInfoMessage.value = "تم إرسال رمز التحقق إلى $normalizedEmail. أدخل الرمز هنا لتفعيل الحساب."
+                        _uiMessage.value = confirmEmailHint
+                        startOtpCooldown(60)
+                    }
                 }
                 .onFailure {
                     val msg = it.message ?: "تعذر إنشاء الحساب."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun verifySignupOtp(code: String) {
+        if (_isBusy.value) return
+        val email = _pendingVerificationEmail.value.orEmpty().trim()
+        val cleanCode = code.trim()
+        if (email.isBlank()) {
+            val msg = "لا يوجد بريد قيد الانتظار. أنشئ حساباً أولاً."
+            _authError.value = msg
+            _uiMessage.value = msg
+            return
+        }
+        if (cleanCode.length < 4) {
+            val msg = "يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني."
+            _authError.value = msg
+            _uiMessage.value = msg
+            return
+        }
+        val displayName = _pendingVerificationDisplayName.value
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            _authInfoMessage.value = null
+            repository.verifySignupOtp(email, cleanCode, displayName)
+                .onSuccess { sessionData ->
+                    clearPendingVerification()
+                    val roleNote = if (sessionData.isDeveloperAuthorized) " · وضع المطور" else ""
+                    _uiMessage.value = "✓ تم تأكيد البريد وتفعيل الحساب: ${sessionData.email}$roleNote"
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "رمز التحقق غير صحيح أو منتهي الصلاحية."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun resendSignupOtp() {
+        if (_isBusy.value || _otpCooldownSeconds.value > 0) return
+        val email = _pendingVerificationEmail.value.orEmpty().trim()
+        if (email.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            repository.resendSignupOtp(email)
+                .onSuccess {
+                    startOtpCooldown(60)
+                    val msg = "✓ تم إعادة إرسال رمز التحقق إلى $email"
+                    _authInfoMessage.value = msg
+                    _uiMessage.value = msg
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "تعذر إعادة إرسال رمز التحقق."
                     _authError.value = msg
                     _uiMessage.value = msg
                 }
@@ -695,6 +826,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
+            clearPendingVerification()
             repository.signOut()
             _isBusy.value = false
             _uiMessage.value = "تم تسجيل الخروج بنجاح."
@@ -1010,7 +1142,6 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         allowEnglishFallback: Boolean = false,
         silentIfNone: Boolean = false
     ) {
-        // Strictly restrict direct MangaDex sync to authorized admins — regular users read from Supabase only
         if (!session.value.isDeveloperAuthorized) {
             if (!silentIfNone) {
                 _uiMessage.value = "مزامنة المصادر الخارجية متاحة للمشرفين فقط — يتم التحديث تلقائياً من قاعدة البيانات."

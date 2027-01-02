@@ -197,6 +197,27 @@ interface UserActivityDao {
     @Query("DELETE FROM comments WHERE id = :id")
     suspend fun deleteCommentById(id: String)
 
+    @Query("DELETE FROM comments WHERE parentId = :parentId")
+    suspend fun deleteRepliesForComment(parentId: String)
+
+    @Query("SELECT * FROM comment_reactions WHERE commentId IN (SELECT id FROM comments WHERE mangaId = :mangaId)")
+    fun observeCommentReactionsForManga(mangaId: String): Flow<List<CommentReactionEntity>>
+
+    @Query("SELECT * FROM comment_reactions WHERE commentId = :commentId AND userId = :userId LIMIT 1")
+    suspend fun getCommentReaction(commentId: String, userId: String): CommentReactionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCommentReaction(item: CommentReactionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCommentReactions(items: List<CommentReactionEntity>)
+
+    @Query("DELETE FROM comment_reactions WHERE commentId = :commentId AND userId = :userId")
+    suspend fun deleteCommentReaction(commentId: String, userId: String)
+
+    @Query("DELETE FROM comment_reactions WHERE commentId = :commentId")
+    suspend fun deleteReactionsForComment(commentId: String)
+
     @Query("SELECT * FROM notifications WHERE userId = :userId ORDER BY createdAt DESC")
     fun observeNotifications(userId: String): Flow<List<NotificationEntity>>
 

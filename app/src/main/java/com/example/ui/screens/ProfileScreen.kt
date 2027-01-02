@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -61,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,16 +101,21 @@ fun ProfileScreen(
     isBusy: Boolean,
     authError: String?,
     authInfoMessage: String?,
+    pendingVerificationEmail: String? = null,
+    otpCooldownSeconds: Int = 0,
     profileSaveError: String?,
     profileSavedToken: Int,
     onClearAuthError: () -> Unit,
     onClearAuthInfo: () -> Unit,
+    onClearPendingVerification: () -> Unit = {},
     onClearProfileError: () -> Unit,
     onRetrySync: () -> Unit,
     onSignIn: (String, String) -> Unit,
     onGoogleSignIn: (Activity) -> Unit,
     onGoogleBrowserSignIn: (Activity) -> Unit,
     onSignUp: (String, String, String, String) -> Unit,
+    onVerifySignupOtp: (String) -> Unit = {},
+    onResendSignupOtp: () -> Unit = {},
     onResetPassword: (String, String) -> Unit,
     onSignOut: () -> Unit,
     onUpdateProfile: (String, String, Uri?, String) -> Unit,
@@ -124,6 +131,7 @@ fun ProfileScreen(
     var isSignUpMode by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var otpCode by remember(pendingVerificationEmail) { mutableStateOf("") }
     var formError by remember { mutableStateOf<String?>(null) }
     var displayName by remember(session.userId, session.displayName) { mutableStateOf(session.displayName) }
     var bio by remember(session.userId, session.bio) { mutableStateOf(session.bio) }
@@ -152,7 +160,9 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(strings.navProfile, style = MaterialTheme.typography.headlineLarge)
-                ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                if (isSessionLoaded && session.isDeveloperAuthorized) {
+                    ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                }
             }
         }
 
@@ -275,6 +285,160 @@ fun ProfileScreen(
                             Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = StatusCrimson)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.signOut, color = StatusCrimson)
+                        }
+                    } else if (!pendingVerificationEmail.isNullOrBlank()) {
+                        // OTP Email Verification Card (blocks direct access until verified)
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = CardSlate),
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("signup_otp_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = AuroraCyan,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = when (currentLang) {
+                                        AppLanguage.AR -> "تأكيد البريد الإلكتروني (OTP)"
+                                        AppLanguage.FR -> "Vérification de l'e-mail (OTP)"
+                                        AppLanguage.EN -> "Email Verification (OTP)"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when (currentLang) {
+                                        AppLanguage.AR -> "تم إرسال رمز التحقق إلى:\n$pendingVerificationEmail"
+                                        AppLanguage.FR -> "Code envoyé à :\n$pendingVerificationEmail"
+                                        AppLanguage.EN -> "Verification code sent to:\n$pendingVerificationEmail"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AuroraCyan,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedTextField(
+                                    value = otpCode,
+                                    onValueChange = {
+                                        otpCode = it.trim()
+                                        formError = null
+                                        onClearAuthError()
+                                    },
+                                    label = {
+                                        Text(
+                                            when (currentLang) {
+                                                AppLanguage.AR -> "رمز التحقق (6-8 أرقام)"
+                                                AppLanguage.FR -> "Code OTP"
+                                                AppLanguage.EN -> "OTP Code"
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signup_otp_input")
+                                )
+                                val otpError = formError ?: authError
+                                otpError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StatusCrimson,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (!authInfoMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = authInfoMessage,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StatusEmerald,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (otpCode.trim().length < 4) {
+                                            formError = when (currentLang) {
+                                                AppLanguage.AR -> "أدخل رمز التحقق الصحيح."
+                                                AppLanguage.FR -> "Entrez un code OTP valide."
+                                                AppLanguage.EN -> "Enter a valid OTP code."
+                                            }
+                                        } else {
+                                            formError = null
+                                            onVerifySignupOtp(otpCode.trim())
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("verify_otp_button")
+                                ) {
+                                    if (isBusy) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = when (currentLang) {
+                                            AppLanguage.AR -> "تأكيد الرمز وتفعيل الحساب"
+                                            AppLanguage.FR -> "Confirmer et activer"
+                                            AppLanguage.EN -> "Verify & Activate Account"
+                                        },
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(
+                                        onClick = { onResendSignupOtp() },
+                                        enabled = !isBusy && otpCooldownSeconds <= 0,
+                                        modifier = Modifier.testTag("resend_otp_button")
+                                    ) {
+                                        Text(
+                                            when (currentLang) {
+                                                AppLanguage.AR -> if (otpCooldownSeconds > 0) "إعادة إرسال (${otpCooldownSeconds}ث)" else "إعادة إرسال الرمز"
+                                                AppLanguage.FR -> if (otpCooldownSeconds > 0) "Renvoyer (${otpCooldownSeconds}s)" else "Renvoyer le code"
+                                                AppLanguage.EN -> if (otpCooldownSeconds > 0) "Resend (${otpCooldownSeconds}s)" else "Resend Code"
+                                            }
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            otpCode = ""
+                                            formError = null
+                                            onClearPendingVerification()
+                                        },
+                                        enabled = !isBusy
+                                    ) {
+                                        Text(
+                                            when (currentLang) {
+                                                AppLanguage.AR -> "تغيير البريد"
+                                                AppLanguage.FR -> "Changer d'e-mail"
+                                                AppLanguage.EN -> "Change Email"
+                                            },
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         Text(
@@ -513,14 +677,16 @@ fun ProfileScreen(
             }
         }
 
-        // Supabase Auth Settings Status Card
-        item {
-            SupabaseAuthDiagnosticsCard(
-                status = authSettingsStatus,
-                isBusy = isBusy,
-                currentLang = currentLang,
-                onRecheck = onRetrySync
-            )
+        // Supabase Auth Settings Status Card (Developer only, never flashed before session load)
+        if (isSessionLoaded && session.isDeveloperAuthorized) {
+            item {
+                SupabaseAuthDiagnosticsCard(
+                    status = authSettingsStatus,
+                    isBusy = isBusy,
+                    currentLang = currentLang,
+                    onRecheck = onRetrySync
+                )
+            }
         }
 
         // Language Switcher (Arabic RTL, English LTR, French LTR)

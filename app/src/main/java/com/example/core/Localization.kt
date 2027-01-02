@@ -957,5 +957,19 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
     )
 }
 
+fun AppStrings.bulkImportTitle(count: Int, language: AppLanguage): String {
+    val safeCount = count.coerceAtLeast(1)
+    return when (language) {
+        AppLanguage.AR -> when (safeCount) {
+            1 -> "الاستيراد الجماعي (مصدر واحد)"
+            2 -> "الاستيراد الجماعي (مصدران)"
+            in 3..10 -> "الاستيراد الجماعي ($safeCount مصادر)"
+            else -> "الاستيراد الجماعي ($safeCount مصدراً)"
+        }
+        AppLanguage.FR -> "Import groupé ($safeCount sources)"
+        AppLanguage.EN -> "Bulk Import ($safeCount Sources)"
+    }
+}
+
 val LocalAppLanguage = compositionLocalOf { AppLanguage.AR }
 val LocalAppStrings = compositionLocalOf { stringsFor(AppLanguage.AR) }

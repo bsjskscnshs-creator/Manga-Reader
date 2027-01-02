@@ -179,16 +179,36 @@ data class RatingEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "comments", indices = [Index(value = ["mangaId", "createdAt"])])
+@Entity(
+    tableName = "comments",
+    indices = [
+        Index(value = ["mangaId", "createdAt"]),
+        Index(value = ["parentId"]),
+        Index(value = ["chapterId"])
+    ]
+)
 data class CommentEntity(
     @PrimaryKey val id: String,
     val mangaId: String,
     val chapterId: String? = null,
+    val parentId: String? = null,
     val userId: String,
     val authorName: String,
     val body: String,
     val isHidden: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "comment_reactions",
+    primaryKeys = ["commentId", "userId"],
+    indices = [Index(value = ["commentId"])]
+)
+data class CommentReactionEntity(
+    val commentId: String,
+    val userId: String,
+    val reaction: String, // "heart" | "angry"
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "notifications", indices = [Index(value = ["userId", "isRead", "createdAt"])])

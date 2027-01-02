@@ -91,6 +91,7 @@ fun HomeScreen(
     isBusy: Boolean,
     isRefreshing: Boolean,
     isDeveloperAuthorized: Boolean,
+    isSessionLoaded: Boolean = true,
     onRetrySync: () -> Unit,
     onPullToRefresh: () -> Unit,
     onOpenManga: (String) -> Unit,
@@ -148,7 +149,9 @@ fun HomeScreen(
                         color = AuroraCyan
                     )
                 }
-                ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                if (isSessionLoaded && isDeveloperAuthorized) {
+                    ConnectionStatusPill(syncState = syncState, onRetry = onRetrySync)
+                }
             }
         }
 

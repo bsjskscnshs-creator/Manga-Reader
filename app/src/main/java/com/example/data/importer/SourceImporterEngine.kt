@@ -22,8 +22,9 @@ data class ImportFetchResult(
 /**
  * Authorized External Source Importer.
  * Supports:
- * 1) Internet Archive Public Domain Comics / Manga collection (opt-in preset)
- * 2) Custom authorized HTTPS JSON/OPDS feeds configured by the Admin.
+ * 1) MangaDex API (Arabic + English with automatic fallback)
+ * 2) AniList / Jikan (metadata-only fallback)
+ * 3) Internet Archive Public Domain Comics / Gutendex / Authorized JSON feeds
  * Never scrapes protected sites or fabricates mock entries.
  */
 class SourceImporterEngine(
@@ -102,7 +103,8 @@ class SourceImporterEngine(
     suspend fun fetchPendingFromSource(
         source: SourceEntity,
         jobId: String,
-        limit: Int = 12
+        limit: Int = 12,
+        arabicOnly: Boolean = false
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         if (!source.termsConfirmed) {
             return@withContext ImportFetchResult(
@@ -110,14 +112,14 @@ class SourceImporterEngine(
                 "Source terms must be confirmed before importing."
             )
         }
-        return@withContext when (source.adapterType) {
-            "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit)
+        return@withContext when (source.adapterType.trim().lowercase()) {
+            "mangadex" -> fetchMangaDexPending(source, jobId, limit = limit, arabicOnly = arabicOnly)
             JikanSourceClient.ADAPTER_TYPE -> {
-                val res = jikanClient.search(source, jobId, UnifiedImportQuery(limit = limit))
+                val res = jikanClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = arabicOnly))
                 ImportFetchResult(res.items, res.errorMessage)
             }
             AniListSourceClient.ADAPTER_TYPE -> {
-                val res = aniListClient.search(source, jobId, UnifiedImportQuery(limit = limit))
+                val res = aniListClient.search(source, jobId, UnifiedImportQuery(limit = limit, arabicOnly = arabicOnly))
                 ImportFetchResult(res.items, res.errorMessage)
             }
             "internet_archive" -> fetchInternetArchivePublicDomain(source, jobId, limit)
@@ -138,13 +140,17 @@ class SourceImporterEngine(
             return@withContext primaryResult
         }
 
-        // Fallback chain across the 3 adapters when primary fails (429/timeout) or yields 0 hits
+        // Fallback chain across adapters when primary fails (429/timeout) or yields 0 hits
         val fallbackOrder = listOf("mangadex", AniListSourceClient.ADAPTER_TYPE, JikanSourceClient.ADAPTER_TYPE)
             .filter { it != primaryType }
         val errors = mutableListOf<String>()
         primaryResult.errorMessage?.takeIf { it.isNotBlank() }?.let { errors.add("$primaryType: $it") }
 
         for (fbType in fallbackOrder) {
+            // If user strictly requested Arabic-only chapters, metadata-only adapters cannot guarantee AR chapters
+            if (query.arabicOnly && capabilityOf(fbType) == SourceCapability.METADATA_ONLY) {
+                continue
+            }
             val fbRes = runSingleAdapter(fbType, source, jobId, query)
             if (fbRes.items.isNotEmpty()) {
                 val label = when (fbType) {
@@ -195,7 +201,7 @@ class SourceImporterEngine(
             )
             UnifiedImportResult(
                 items = res.fetchedItems,
-                totalAvailable = res.fetchedItems.size,
+                totalAvailable = if (res.fetchedItems.size == query.limit) query.offset + res.fetchedItems.size + 1 else query.offset + res.fetchedItems.size,
                 errorMessage = res.errorMessage
             )
         }
@@ -211,7 +217,7 @@ class SourceImporterEngine(
         sort: String = "followedCount",
         limit: Int = 20,
         offset: Int = 0,
-        arabicOnly: Boolean = true
+        arabicOnly: Boolean = false
     ): ImportFetchResult = withContext(Dispatchers.IO) {
         val result = mangaDexClient.searchManga(
             query = query,
@@ -221,7 +227,7 @@ class SourceImporterEngine(
             sort = sort,
             limit = limit,
             offset = offset,
-            availableTranslatedLanguages = if (arabicOnly) listOf("ar") else emptyList()
+            availableTranslatedLanguages = if (arabicOnly) listOf("ar") else listOf("ar", "en")
         )
         return@withContext result.fold(
             onSuccess = { search ->
@@ -327,9 +333,6 @@ class SourceImporterEngine(
         }
     }
 
-    /**
-     * Reads real JPEG/PNG page files for an Internet Archive public-domain item if listed.
-     */
     private fun fetchArchivePageImages(identifier: String, maxPages: Int): List<String> {
         val metaUrl = "https://archive.org/metadata/$identifier"
         if (!UrlSecurityValidator.isSafeHttpsUrl(metaUrl)) return emptyList()
@@ -363,11 +366,6 @@ class SourceImporterEngine(
         }
     }
 
-    /**
-     * Fetches a standard authorized JSON feed with shape:
-     * { "items": [ { "id", "title", "description", "cover_url", "author", "artist", "categories", "license", "pages": ["https://..."] } ] }
-     * Also accepts a raw top-level JSON array.
-     */
     private fun fetchCustomJsonFeed(
         source: SourceEntity,
         jobId: String,
@@ -453,9 +451,6 @@ class SourceImporterEngine(
         }
     }
 
-    /**
-     * Fetches real public-domain novels from Gutendex (Project Gutenberg official open JSON API).
-     */
     private fun fetchGutendexNovels(
         source: SourceEntity,
         jobId: String,

@@ -79,13 +79,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.ChapterOrdering
+import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
 import com.example.core.SafeJson
+import com.example.core.StoredSession
 import com.example.data.local.MangaEntity
 import com.example.ui.MainViewModel
 import com.example.ui.components.MangaCoverCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.nestedCommentsSection
 import com.example.ui.theme.AuroraCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElevatedObsidian
@@ -95,6 +98,9 @@ import com.example.ui.theme.SapphireBlue
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MangaDetailScreen(
@@ -112,22 +118,27 @@ fun MangaDetailScreen(
     val history by viewModel.observeHistoryForManga(mangaId).collectAsStateWithLifecycle(initialValue = null)
     val userRating by viewModel.observeUserRating(mangaId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeComments(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val session by viewModel.session.collectAsStateWithLifecycle()
-    val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle()
-    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle()
-    val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle()
-    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle()
-    val chapterDownloadProgress by viewModel.chapterDownloadProgress.collectAsStateWithLifecycle()
-    val isBatchDownloading by viewModel.isBatchDownloading.collectAsStateWithLifecycle()
-    val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle()
-    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle()
-    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle()
+    val commentReactions by viewModel.observeCommentReactions(mangaId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val session by viewModel.session.collectAsStateWithLifecycle(initialValue = StoredSession())
+    val isSyncingChapters by viewModel.isSyncingChapters.collectAsStateWithLifecycle(initialValue = false)
+    val chapterCounts by viewModel.chapterCountsByManga.collectAsStateWithLifecycle(initialValue = emptyMap<String, Int>())
+    val readChapterIds by viewModel.readChapterIds.collectAsStateWithLifecycle(initialValue = emptySet())
+    val downloadedChapterIds by viewModel.downloadedChapterIds.collectAsStateWithLifecycle(initialValue = emptySet())
+    val chapterDownloadProgress by viewModel.chapterDownloadProgress.collectAsStateWithLifecycle(initialValue = emptyMap<String, Float>())
+    val isBatchDownloading by viewModel.isBatchDownloading.collectAsStateWithLifecycle(initialValue = false)
+    val chapterSortAsc by viewModel.chapterSortAscending.collectAsStateWithLifecycle(initialValue = true)
+    val chaptersHasMoreMap by viewModel.chaptersHasMoreMap.collectAsStateWithLifecycle(initialValue = emptyMap<String, Boolean>())
+    val isLoadingMoreChapters by viewModel.isLoadingMoreChapters.collectAsStateWithLifecycle(initialValue = false)
+    val appLanguage = LocalAppLanguage.current
 
     var selectedTab by remember(mangaId) { mutableIntStateOf(1) } // 0 = Details, 1 = Chapters
     var chapterSearchQuery by remember(mangaId) { mutableStateOf("") }
     var isMultiSelectMode by remember(mangaId) { mutableStateOf(false) }
     var selectedForDownload by remember(mangaId) { mutableStateOf<Set<String>>(emptySet()) }
     var commentText by remember { mutableStateOf("") }
+    var selectedCommentChapterFilter by remember(mangaId) { mutableStateOf<String?>(null) }
+    var replyingToCommentId by remember(mangaId) { mutableStateOf<String?>(null) }
+    var expandedReplyParentIds by remember(mangaId) { mutableStateOf<Set<String>>(emptySet()) }
     var showReportDialog by remember { mutableStateOf(false) }
 
     // Default strictly to Arabic ("ar") chapters so non-Arabic chapters (like EN) are excluded by default
@@ -171,12 +182,13 @@ fun MangaDetailScreen(
     LaunchedEffect(mangaId) {
         viewModel.recordView(mangaId)
         viewModel.refreshChaptersFromSupabase(mangaId)
+        viewModel.refreshCommentsFromSupabase(mangaId)
     }
 
     val currentManga = manga ?: return
     val isMangaDexWork = currentManga.sourceId == "src-mangadex-global" ||
         currentManga.licenseNote.contains("MangaDex", ignoreCase = true)
-    val chapterDateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
+    val chapterDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val chaptersHasMore = chaptersHasMoreMap[mangaId] == true
 
     val similar = remember(allManga, currentManga) {
@@ -572,72 +584,42 @@ fun MangaDetailScreen(
                     }
                 }
 
-                // Comments Section
-                item {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SectionHeader(title = "${strings.comments} (${comments.size})")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = commentText,
-                                onValueChange = { commentText = it },
-                                placeholder = { Text(strings.writeComment) },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("comment_input")
-                            )
-                            Button(
-                                onClick = {
-                                    if (commentText.isNotBlank()) {
-                                        viewModel.postComment(currentManga.id, commentText)
-                                        commentText = ""
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                                modifier = Modifier
-                                    .height(52.dp)
-                                    .testTag("comment_send_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.send)
-                            }
+                // Nested Comments, Replies & Reactions Section (Manga, Novels, Manhwa, Manhua)
+                nestedCommentsSection(
+                    comments = comments,
+                    reactions = commentReactions,
+                    chapters = allNormalizedAsc,
+                    currentUserId = viewModel.currentUserId(),
+                    isAdmin = session.isAdminVerified,
+                    strings = strings,
+                    language = appLanguage,
+                    commentText = commentText,
+                    onCommentTextChange = { commentText = it },
+                    selectedChapterIdFilter = selectedCommentChapterFilter,
+                    onSelectChapterFilter = { selectedCommentChapterFilter = it },
+                    replyingToCommentId = replyingToCommentId,
+                    onSetReplyingTo = { replyingToCommentId = it },
+                    expandedReplyParentIds = expandedReplyParentIds,
+                    onToggleExpandReplies = { parentId ->
+                        expandedReplyParentIds = if (parentId in expandedReplyParentIds) {
+                            expandedReplyParentIds - parentId
+                        } else {
+                            expandedReplyParentIds + parentId
                         }
+                    },
+                    onPostComment = { body, chId, parentId ->
+                        viewModel.postComment(currentManga.id, body, chapterId = chId, parentId = parentId)
+                    },
+                    onToggleReaction = { commentId, reaction ->
+                        viewModel.toggleCommentReaction(commentId, reaction)
+                    },
+                    onDeleteComment = { commentId ->
+                        viewModel.deleteComment(commentId)
+                    },
+                    onReportComment = { comment ->
+                        viewModel.reportComment(currentManga.id, currentManga.title, comment, "محتوى غير لائق")
                     }
-                }
-
-                items(comments, key = { it.id }) { c ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = ElevatedObsidian,
-                        border = BorderStroke(1.dp, HairlineSlate),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(c.authorName, style = MaterialTheme.typography.labelLarge, color = AuroraCyan)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(c.body, style = MaterialTheme.typography.bodyMedium)
-                            }
-                            if (c.userId == viewModel.currentUserId() || session.isAdminVerified) {
-                                IconButton(onClick = { viewModel.deleteComment(c.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete, tint = StatusCrimson)
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             } else {
                 // TAB 1: "الفصول" (Chapters)
                 item {
@@ -852,9 +834,8 @@ fun MangaDetailScreen(
                         val isRead = ch.id in readChapterIds
                         val isDownloaded = ch.id in downloadedChapterIds
                         val dlProgress = chapterDownloadProgress[ch.id]
-                        val pubDate = remember(ch.publishedAt) {
-                            if (ch.publishedAt > 0L) chapterDateFmt.format(java.util.Date(ch.publishedAt)) else ""
-                        }
+                        val pubDate = if (ch.publishedAt > 0L) chapterDateFmt.format(Date(ch.publishedAt)) else ""
+
                         DetailChapterRow(
                             chapter = ch,
                             coverUrl = currentManga.coverUrl,

@@ -26,8 +26,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -38,6 +40,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import com.example.core.LocalAppStrings
 import com.example.core.UrlSecurityValidator
@@ -276,14 +280,20 @@ fun AddSourceDialog(
             Button(
                 enabled = name.isNotBlank() && urlValid && termsConfirmed,
                 onClick = {
-                    val base = endpoint.trim().substringBefore("/", endpoint.trim())
+                    val cleanEndpoint = endpoint.trim()
+                    val parsedUri = runCatching { android.net.Uri.parse(cleanEndpoint) }.getOrNull()
+                    val originBase = if (parsedUri?.scheme != null && !parsedUri.host.isNullOrBlank()) {
+                        "${parsedUri.scheme}://${parsedUri.host}"
+                    } else {
+                        cleanEndpoint
+                    }
                     onSave(
                         SourceEntity(
                             id = UUID.randomUUID().toString(),
                             name = name.trim(),
-                            baseUrl = if (base.startsWith("https://")) base else endpoint.trim(),
+                            baseUrl = originBase,
                             adapterType = "custom_json",
-                            apiEndpoint = endpoint.trim(),
+                            apiEndpoint = cleanEndpoint,
                             scheduleHours = scheduleStr.toIntOrNull()?.coerceIn(1, 720) ?: 24,
                             termsConfirmed = termsConfirmed,
                             enabled = true
@@ -396,11 +406,50 @@ fun AddCategoryDialog(
     )
 }
 
+data class BulkSourceTab(
+    val key: String,
+    val label: String,
+    val adapterType: String,
+    val hasDedicatedParser: Boolean,
+    val sourceEntity: SourceEntity? = null
+)
+
+fun buildBulkSourceTabs(sources: List<SourceEntity>): List<BulkSourceTab> {
+    val builtIns = listOf(
+        BulkSourceTab(key = "mangadex", label = "MangaDex", adapterType = "mangadex", hasDedicatedParser = true),
+        BulkSourceTab(key = "jikan", label = "Jikan (MAL)", adapterType = "jikan", hasDedicatedParser = true),
+        BulkSourceTab(key = "anilist", label = "AniList", adapterType = "anilist", hasDedicatedParser = true)
+    )
+    val builtInIds = setOf(
+        com.example.data.importer.SourceImporterEngine.MANGADEX_SOURCE_ID,
+        com.example.data.importer.JikanSourceClient.SOURCE_ID,
+        com.example.data.importer.AniListSourceClient.SOURCE_ID
+    )
+    val builtInAdapters = setOf("mangadex", "jikan", "anilist")
+    val customTabs = sources
+        .filter { it.enabled }
+        .filterNot { it.id in builtInIds || it.adapterType.trim().lowercase() in builtInAdapters }
+        .distinctBy { it.id }
+        .map { src ->
+            BulkSourceTab(
+                key = "src_${src.id}",
+                label = src.name.ifBlank { src.adapterType.uppercase() },
+                adapterType = src.adapterType.trim().lowercase().ifBlank { "custom_json" },
+                hasDedicatedParser = false,
+                sourceEntity = src
+            )
+        }
+    return builtIns + customTabs
+}
+
 @Composable
 fun MangaDexBulkImportDialog(
     availableTags: List<MangaDexTag>,
+    sources: List<SourceEntity> = emptyList(),
     initialSourceAdapter: String = "mangadex",
     onDismiss: () -> Unit,
+    onTestCustomSource: (SourceEntity) -> Unit = {},
+    onImportCustomSource: (SourceEntity) -> Unit = {},
     onImport: (
         adapterType: String,
         query: String,
@@ -415,7 +464,19 @@ fun MangaDexBulkImportDialog(
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var selectedAdapter by remember(initialSourceAdapter) { mutableStateOf(initialSourceAdapter) }
+    val language = com.example.core.LocalAppLanguage.current
+    val sourceTabs = remember(sources) { buildBulkSourceTabs(sources) }
+    var selectedTabKey by remember(initialSourceAdapter, sourceTabs) {
+        mutableStateOf(
+            sourceTabs.firstOrNull { it.key == initialSourceAdapter || it.adapterType == initialSourceAdapter }?.key
+                ?: sourceTabs.first().key
+        )
+    }
+    val activeTab = remember(sourceTabs, selectedTabKey) {
+        sourceTabs.firstOrNull { it.key == selectedTabKey } ?: sourceTabs.first()
+    }
+    val selectedAdapter = activeTab.adapterType
+
     var query by remember { mutableStateOf("") }
     var selectedOrigin by remember { mutableStateOf<String?>(null) } // null | ja | ko | zh
     var selectedStatus by remember { mutableStateOf<String?>(null) }
@@ -426,175 +487,277 @@ fun MangaDexBulkImportDialog(
     var publishImmediately by remember { mutableStateOf(true) }
     var arabicOnly by remember { mutableStateOf(true) }
 
-    val isMetadataOnly = selectedAdapter == "jikan" || selectedAdapter == "anilist"
+    val isMetadataOnly = selectedAdapter == "jikan" || selectedAdapter == "anilist" || selectedAdapter == "gutendex"
     val genreTags = remember(availableTags) {
         availableTags.filter { it.group == "genre" }.take(24)
+    }
+
+    val dialogTitle = remember(sourceTabs.size, language, strings) {
+        com.example.core.stringsFor(language).let { s ->
+            when (language) {
+                com.example.core.AppLanguage.AR -> when (sourceTabs.size) {
+                    1 -> "الاستيراد الجماعي (مصدر واحد)"
+                    2 -> "الاستيراد الجماعي (مصدران)"
+                    in 3..10 -> "الاستيراد الجماعي (${sourceTabs.size} مصادر)"
+                    else -> "الاستيراد الجماعي (${sourceTabs.size} مصدراً)"
+                }
+                com.example.core.AppLanguage.FR -> "Import groupé (${sourceTabs.size} sources)"
+                com.example.core.AppLanguage.EN -> "Bulk Import (${sourceTabs.size} Sources)"
+            }
+        }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ElevatedObsidian,
-        title = { Text(strings.bulkImportUnified) },
+        title = {
+            Text(
+                text = dialogTitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 3-Source Switcher
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val sourceOptions = listOf(
-                        "mangadex" to "MangaDex",
-                        "jikan" to "Jikan (MAL)",
-                        "anilist" to "AniList"
-                    )
-                    items(sourceOptions) { (code, label) ->
+                // Dynamic RTL-aware Horizontal Source Strip
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().testTag("bulk_source_tabs_row"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sourceTabs, key = { it.key }) { tab ->
                         FilterChip(
-                            selected = selectedAdapter == code,
-                            onClick = { selectedAdapter = code },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag("bulk_source_$code")
+                            selected = activeTab.key == tab.key,
+                            onClick = { selectedTabKey = tab.key },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.testTag("bulk_source_${tab.key}")
                         )
                     }
                 }
-                Text(
-                    text = if (isMetadataOnly) {
-                        "${strings.sourceCapabilityMetadata} — ${strings.sourceMetadataWarning}"
-                    } else {
-                        "${strings.sourceCapabilityChapters} — ${strings.mangadexAttribution}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isMetadataOnly) com.example.ui.theme.StatusAmber else AuroraCyan
-                )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text(strings.importQueryHint) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("mdx_import_query")
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val origins = listOf(
-                        null to strings.filterAll,
-                        "ja" to strings.originMangaJp,
-                        "ko" to strings.originManhwaKr,
-                        "zh" to strings.originManhuaCn
-                    )
-                    items(origins) { (code, label) ->
-                        FilterChip(
-                            selected = selectedOrigin == code,
-                            onClick = { selectedOrigin = code },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val statuses = listOf(
-                        null to strings.filterAll,
-                        "ongoing" to strings.filterOngoing,
-                        "completed" to strings.filterCompleted,
-                        "hiatus" to strings.filterHiatus
-                    )
-                    items(statuses) { (code, label) ->
-                        FilterChip(
-                            selected = selectedStatus == code,
-                            onClick = { selectedStatus = code },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val sorts = listOf(
-                        "followedCount" to strings.sortMostRead,
-                        "latestUploadedChapter" to strings.sortLatest,
-                        "rating" to strings.sortTopRated
-                    )
-                    items(sorts) { (code, label) ->
-                        FilterChip(
-                            selected = selectedSort == code,
-                            onClick = { selectedSort = code },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-                if (selectedAdapter == "mangadex" && genreTags.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(genreTags, key = { it.id }) { tag ->
-                            val isSel = tag.id in selectedTagIds
-                            FilterChip(
-                                selected = isSel,
-                                onClick = {
-                                    selectedTagIds = if (isSel) selectedTagIds - tag.id else selectedTagIds + tag.id
+
+                if (!activeTab.hasDedicatedParser) {
+                    // Safe fallback panel for user-added/custom sources lacking a dedicated search parser
+                    val customSrc = activeTab.sourceEntity
+                    androidx.compose.material3.Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = com.example.ui.theme.CardSlate
+                        ),
+                        border = BorderStroke(1.dp, com.example.ui.theme.HairlineSlate),
+                        modifier = Modifier.fillMaxWidth().testTag("bulk_custom_source_fallback")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = customSrc?.name ?: activeTab.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (customSrc != null) {
+                                Text(
+                                    text = customSrc.baseUrl.ifBlank { customSrc.apiEndpoint },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AuroraCyan,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                StatusBadge(
+                                    label = customSrc.lastStatus.uppercase() + (customSrc.lastLatencyMs?.let { " · ${it}ms" } ?: ""),
+                                    color = when (customSrc.lastStatus) {
+                                        "ok" -> StatusEmerald
+                                        "error" -> StatusCrimson
+                                        else -> com.example.ui.theme.StatusAmber
+                                    }
+                                )
+                            }
+                            Text(
+                                text = when (language) {
+                                    com.example.core.AppLanguage.AR ->
+                                        "هذا المصدر لا يمتلك محرك بحث جماعي مخصص بعد. يمكنك فحص الاتصال أو تشغيل جلب الخلاصة المباشر بأمان."
+                                    com.example.core.AppLanguage.FR ->
+                                        "Cette source n'a pas encore de parseur de recherche groupée dédié. Vous pouvez tester la connexion ou lancer l'import direct."
+                                    com.example.core.AppLanguage.EN ->
+                                        "This source doesn't have a dedicated bulk search parser yet. You can safely test the connection or run its direct feed import."
                                 },
-                                label = { Text(tag.nameEn) }
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (customSrc != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onTestCustomSource(customSrc) },
+                                        modifier = Modifier.weight(1f).testTag("bulk_custom_test_btn")
+                                    ) {
+                                        Text(strings.testConnection, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Button(
+                                        onClick = { onImportCustomSource(customSrc) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                        modifier = Modifier.weight(1f).testTag("bulk_custom_import_btn")
+                                    ) {
+                                        Text(strings.importNow, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (isMetadataOnly) {
+                            "${strings.sourceCapabilityMetadata} — ${strings.sourceMetadataWarning}"
+                        } else {
+                            "${strings.sourceCapabilityChapters} — ${strings.mangadexAttribution}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isMetadataOnly) com.example.ui.theme.StatusAmber else AuroraCyan
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text(strings.importQueryHint) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("mdx_import_query")
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val origins = listOf(
+                            null to strings.filterAll,
+                            "ja" to strings.originMangaJp,
+                            "ko" to strings.originManhwaKr,
+                            "zh" to strings.originManhuaCn
+                        )
+                        items(origins) { (code, label) ->
+                            FilterChip(
+                                selected = selectedOrigin == code,
+                                onClick = { selectedOrigin = code },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = batchSizeStr,
-                        onValueChange = { batchSizeStr = it.filter(Char::isDigit).take(2) },
-                        label = { Text(strings.batchSize) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = offsetStr,
-                        onValueChange = { offsetStr = it.filter(Char::isDigit).take(5) },
-                        label = { Text(strings.offsetLabel) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = arabicOnly,
-                        onCheckedChange = { arabicOnly = it },
-                        modifier = Modifier.testTag("mdx_arabic_only_checkbox")
-                    )
-                    Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (isMetadataOnly) {
-                    Text(
-                        text = strings.arabicOnlySourceHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
-                    Text(strings.publishImmediately, style = MaterialTheme.typography.bodyMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val statuses = listOf(
+                            null to strings.filterAll,
+                            "ongoing" to strings.filterOngoing,
+                            "completed" to strings.filterCompleted,
+                            "hiatus" to strings.filterHiatus
+                        )
+                        items(statuses) { (code, label) ->
+                            FilterChip(
+                                selected = selectedStatus == code,
+                                onClick = { selectedStatus = code },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val sorts = listOf(
+                            "followedCount" to strings.sortMostRead,
+                            "latestUploadedChapter" to strings.sortLatest,
+                            "rating" to strings.sortTopRated
+                        )
+                        items(sorts) { (code, label) ->
+                            FilterChip(
+                                selected = selectedSort == code,
+                                onClick = { selectedSort = code },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    if (selectedAdapter == "mangadex" && genreTags.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(genreTags, key = { it.id }) { tag ->
+                                val isSel = tag.id in selectedTagIds
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = {
+                                        selectedTagIds = if (isSel) selectedTagIds - tag.id else selectedTagIds + tag.id
+                                    },
+                                    label = { Text(tag.nameEn, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = batchSizeStr,
+                            onValueChange = { batchSizeStr = it.filter(Char::isDigit).take(2) },
+                            label = { Text(strings.batchSize) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = offsetStr,
+                            onValueChange = { offsetStr = it.filter(Char::isDigit).take(5) },
+                            label = { Text(strings.offsetLabel) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = arabicOnly,
+                            onCheckedChange = { arabicOnly = it },
+                            modifier = Modifier.testTag("mdx_arabic_only_checkbox")
+                        )
+                        Text(strings.arabicOnlyImportLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (isMetadataOnly) {
+                        Text(
+                            text = strings.arabicOnlySourceHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = publishImmediately, onCheckedChange = { publishImmediately = it })
+                        Text(strings.publishImmediately, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                onClick = {
-                    val langs = when (selectedOrigin) {
-                        "zh" -> listOf("zh", "zh-hk")
-                        null -> emptyList()
-                        else -> listOf(selectedOrigin!!)
-                    }
-                    val sts = if (selectedStatus != null) listOf(selectedStatus!!) else emptyList()
-                    val maxBatch = if (selectedAdapter == "jikan") 25 else 50
-                    val limit = (batchSizeStr.toIntOrNull() ?: 20).coerceIn(1, maxBatch)
-                    val offset = (offsetStr.toIntOrNull() ?: 0).coerceAtLeast(0)
-                    onImport(
-                        selectedAdapter,
-                        query.trim(),
-                        langs,
-                        if (selectedAdapter == "mangadex") selectedTagIds.toList() else emptyList(),
-                        sts,
-                        selectedSort,
-                        limit,
-                        offset,
-                        publishImmediately,
-                        arabicOnly
-                    )
-                },
-                modifier = Modifier.testTag("mdx_confirm_import_btn")
-            ) { Text(strings.importNow) }
+            if (activeTab.hasDedicatedParser) {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                    onClick = {
+                        val langs = when (selectedOrigin) {
+                            "zh" -> listOf("zh", "zh-hk")
+                            null -> emptyList()
+                            else -> listOf(selectedOrigin!!)
+                        }
+                        val sts = if (selectedStatus != null) listOf(selectedStatus!!) else emptyList()
+                        val maxBatch = if (selectedAdapter == "jikan") 25 else 50
+                        val limit = (batchSizeStr.toIntOrNull() ?: 20).coerceIn(1, maxBatch)
+                        val offset = (offsetStr.toIntOrNull() ?: 0).coerceAtLeast(0)
+                        onImport(
+                            selectedAdapter,
+                            query.trim(),
+                            langs,
+                            if (selectedAdapter == "mangadex") selectedTagIds.toList() else emptyList(),
+                            sts,
+                            selectedSort,
+                            limit,
+                            offset,
+                            publishImmediately,
+                            arabicOnly
+                        )
+                    },
+                    modifier = Modifier.testTag("mdx_confirm_import_btn")
+                ) { Text(strings.importNow) }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } }
     )
