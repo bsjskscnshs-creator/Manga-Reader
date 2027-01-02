@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,18 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
@@ -62,16 +56,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,17 +127,11 @@ fun ProfileScreen(
     val strings = LocalAppStrings.current
     val currentLang = LocalAppLanguage.current
     val activity = LocalContext.current as? Activity
-    val clipboard = LocalClipboardManager.current
     val previewAvatar = if (LocalInspectionMode.current) painterResource(R.drawable.img_avatar_default) else null
 
     var isSignUpMode by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var otpCode by remember(pendingVerificationEmail) { mutableStateOf("") }
-    var confirmationLink by remember(pendingVerificationEmail) { mutableStateOf("") }
-    var showLinkInput by remember(pendingVerificationEmail) { mutableStateOf(false) }
-    var showTemplateHelp by remember(pendingVerificationEmail) { mutableStateOf(false) }
-    var copiedTemplate by remember(pendingVerificationEmail) { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var displayName by remember(session.userId, session.displayName) { mutableStateOf(session.displayName) }
     var bio by remember(session.userId, session.bio) { mutableStateOf(session.bio) }
@@ -303,108 +287,54 @@ fun ProfileScreen(
                             Text(strings.signOut, color = StatusCrimson)
                         }
                     } else if (!pendingVerificationEmail.isNullOrBlank()) {
-                        // OTP + Confirmation Link Verification Card (blocks direct access until verified)
-                        val tokenTemplateSnippet = remember {
-                            """<h2>رمز تفعيل حسابك في MY MANGA</h2>
-<p>أدخل الرمز التالي داخل التطبيق:</p>
-<p style="font-size:24px;font-weight:bold;letter-spacing:4px;">{{ .Token }}</p>
-<p>أو اضغط الرابط للتفعيل المباشر:</p>
-<p><a href="{{ .ConfirmationURL }}">تفعيل الحساب</a></p>"""
-                        }
+                        // Clean Link-Only Email Verification Card
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = CardSlate),
-                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.55f)),
+                            border = BorderStroke(1.dp, AuroraCyan.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("signup_otp_card")
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Icon(
-                                    Icons.Rounded.VerifiedUser,
+                                    Icons.Rounded.MarkEmailRead,
                                     contentDescription = null,
                                     tint = AuroraCyan,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                                 Text(
                                     text = when (currentLang) {
                                         AppLanguage.AR -> "تأكيد البريد الإلكتروني"
                                         AppLanguage.FR -> "Vérification de l'e-mail"
-                                        AppLanguage.EN -> "Email Verification"
+                                        AppLanguage.EN -> "Confirm Your Email"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = when (currentLang) {
-                                        AppLanguage.AR -> "تم طلب رسالة التفعيل إلى:\n$pendingVerificationEmail"
-                                        AppLanguage.FR -> "E-mail de vérification envoyé à :\n$pendingVerificationEmail"
-                                        AppLanguage.EN -> "Verification email requested for:\n$pendingVerificationEmail"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = pendingVerificationEmail,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = AuroraCyan,
                                     textAlign = TextAlign.Center
                                 )
-                                // Clear reminder to check Spam / Promotions / All Mail
-                                Card(
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = CardDefaults.cardColors(containerColor = StatusAmber.copy(alpha = 0.10f)),
-                                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("otp_spam_reminder_banner")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Info,
-                                            contentDescription = null,
-                                            tint = StatusAmber,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = when (currentLang) {
-                                                AppLanguage.AR -> "تحقق من الرسائل غير المرغوب فيها (Spam) والترويجية (Promotions) و«كل البريد» (All Mail). إذا وصلتك رسالة برابط فقط دون رمز رقمي، يمكنك الضغط على الرابط أو لصقه بالأسفل؛ ولاستلام رمز رقمي يجب تضمين {{ .Token }} في قالب Confirm signup بـ Supabase."
-                                                AppLanguage.FR -> "Vérifiez les Spams, Promotions et « Tous les messages ». Si l'e-mail contient uniquement un lien sans code, utilisez le lien ci-dessous ; pour recevoir un code, ajoutez {{ .Token }} au modèle « Confirm signup » dans Supabase."
-                                                AppLanguage.EN -> "Check Spam, Promotions, and All Mail. If your email contains a link instead of a numeric code, tap or paste it below; to send codes, the Supabase \"Confirm signup\" template must include {{ .Token }}."
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = StatusAmber
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = otpCode,
-                                    onValueChange = {
-                                        otpCode = it
-                                        formError = null
-                                        onClearAuthError()
+                                Text(
+                                    text = when (currentLang) {
+                                        AppLanguage.AR -> "تحقق من بريدك الوارد أو مجلد الرسائل غير المرغوب فيها (Spam) واضغط على رابط التفعيل لإكمال تسجيل حسابك."
+                                        AppLanguage.FR -> "Consultez votre boîte de réception ou vos Spams et cliquez sur le lien de confirmation pour activer votre compte."
+                                        AppLanguage.EN -> "Check your Inbox or Spam folder and click the confirmation link in the email to activate your account."
                                     },
-                                    label = {
-                                        Text(
-                                            when (currentLang) {
-                                                AppLanguage.AR -> "رمز التحقق (6-8 أرقام)"
-                                                AppLanguage.FR -> "Code OTP (6 à 8 chiffres)"
-                                                AppLanguage.EN -> "OTP Code (6–8 digits)"
-                                            }
-                                        )
-                                    },
-                                    placeholder = { Text("123456") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("signup_otp_input")
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
-                                val otpError = formError ?: authError
-                                otpError?.let { err ->
+                                val verifyError = formError ?: authError
+                                verifyError?.let { err ->
                                     Card(
                                         shape = RoundedCornerShape(10.dp),
                                         colors = CardDefaults.cardColors(containerColor = StatusCrimson.copy(alpha = 0.12f)),
@@ -440,17 +370,9 @@ fun ProfileScreen(
                                 }
                                 Button(
                                     onClick = {
-                                        val trimmed = otpCode.trim()
-                                        if (trimmed.length < 4) {
-                                            formError = when (currentLang) {
-                                                AppLanguage.AR -> "أدخل رمز التحقق (6-8 أرقام) أو افتح خيار رابط التأكيد بالأسفل."
-                                                AppLanguage.FR -> "Entrez un code OTP valide ou utilisez le lien ci-dessous."
-                                                AppLanguage.EN -> "Enter a valid 6–8 digit OTP code or use the confirmation link option below."
-                                            }
-                                        } else {
-                                            formError = null
-                                            onVerifySignupOtp(trimmed)
-                                        }
+                                        formError = null
+                                        onClearAuthError()
+                                        onCheckConfirmedViaEmailLink()
                                     },
                                     enabled = !isBusy,
                                     colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
@@ -458,7 +380,7 @@ fun ProfileScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
-                                        .testTag("verify_otp_button")
+                                        .testTag("check_email_link_confirmed_button")
                                 ) {
                                     if (isBusy) {
                                         CircularProgressIndicator(
@@ -467,237 +389,47 @@ fun ProfileScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
                                     }
                                     Text(
                                         text = when (currentLang) {
-                                            AppLanguage.AR -> "تأكيد الرمز وتفعيل الحساب"
-                                            AppLanguage.FR -> "Confirmer et activer"
-                                            AppLanguage.EN -> "Verify & Activate Account"
+                                            AppLanguage.AR -> "فعّلت عبر الرابط في البريد؟ تحقق الآن"
+                                            AppLanguage.FR -> "Confirmé via le lien ? Vérifier"
+                                            AppLanguage.EN -> "Confirmed via email link? Check now"
                                         },
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                // One-tap check for users who already clicked the confirmation link in their email
-                                OutlinedButton(
-                                    onClick = {
-                                        formError = null
-                                        onClearAuthError()
-                                        onCheckConfirmedViaEmailLink()
-                                    },
-                                    enabled = !isBusy,
-                                    border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.5f)),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("check_email_link_confirmed_button")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.MarkEmailRead,
-                                        contentDescription = null,
-                                        tint = StatusEmerald,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = when (currentLang) {
-                                            AppLanguage.AR -> "فعّلت عبر الرابط في البريد؟ تحقق الآن"
-                                            AppLanguage.FR -> "Déjà confirmé via le lien ? Vérifier"
-                                            AppLanguage.EN -> "Confirmed via email link? Check now"
-                                        },
-                                        color = StatusEmerald,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-
-                                // Expandable fallback: paste confirmation link directly
-                                TextButton(
-                                    onClick = { showLinkInput = !showLinkInput },
-                                    enabled = !isBusy,
-                                    modifier = Modifier.fillMaxWidth().testTag("toggle_confirmation_link_button")
-                                ) {
-                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp), tint = AuroraCyan)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = when (currentLang) {
-                                            AppLanguage.AR -> "لديّ رابط تأكيد بدلاً من رمز"
-                                            AppLanguage.FR -> "J'ai un lien de confirmation"
-                                            AppLanguage.EN -> "I have a confirmation link instead"
-                                        },
-                                        color = AuroraCyan,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        if (showLinkInput) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = AuroraCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                AnimatedVisibility(visible = showLinkInput) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedTextField(
-                                            value = confirmationLink,
-                                            onValueChange = {
-                                                confirmationLink = it
-                                                formError = null
-                                                onClearAuthError()
-                                            },
-                                            label = {
-                                                Text(
-                                                    when (currentLang) {
-                                                        AppLanguage.AR -> "رابط التأكيد (mymanga:// أو رابط Supabase)"
-                                                        AppLanguage.FR -> "Lien de confirmation"
-                                                        AppLanguage.EN -> "Confirmation URL"
-                                                    }
-                                                )
-                                            },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("confirmation_link_input")
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val link = confirmationLink.trim()
-                                                if (link.isBlank()) {
-                                                    formError = when (currentLang) {
-                                                        AppLanguage.AR -> "الصق رابط التأكيد كاملاً من الرسالة."
-                                                        AppLanguage.FR -> "Collez le lien complet depuis l'e-mail."
-                                                        AppLanguage.EN -> "Paste the full confirmation URL from the email."
-                                                    }
-                                                } else {
-                                                    formError = null
-                                                    onVerifyConfirmationLink(link)
-                                                }
-                                            },
-                                            enabled = !isBusy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(48.dp)
-                                                .testTag("verify_confirmation_link_button")
-                                        ) {
-                                            Text(
-                                                text = when (currentLang) {
-                                                    AppLanguage.AR -> "تفعيل عبر الرابط"
-                                                    AppLanguage.FR -> "Activer via le lien"
-                                                    AppLanguage.EN -> "Activate via Link"
-                                                },
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Expandable copy-paste template instruction (for admins/owners if email omits {{ .Token }})
-                                TextButton(
-                                    onClick = { showTemplateHelp = !showTemplateHelp },
-                                    modifier = Modifier.testTag("toggle_otp_template_help_button")
-                                ) {
-                                    Text(
-                                        text = when (currentLang) {
-                                            AppLanguage.AR -> "لم يصلك رمز رقمي؟ عرض قالب Supabase"
-                                            AppLanguage.FR -> "Aucun code numérique ? Voir le modèle Supabase"
-                                            AppLanguage.EN -> "No numeric code? View Supabase template"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Icon(
-                                        if (showTemplateHelp) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                AnimatedVisibility(visible = showTemplateHelp) {
-                                    Card(
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = CardDefaults.cardColors(containerColor = ObsidianBlack),
-                                        border = BorderStroke(1.dp, HairlineSlate),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("otp_template_help_card")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = when (currentLang) {
-                                                    AppLanguage.AR -> "في لوحة Supabase: Authentication ← Email Templates ← Confirm signup، الصق هذا القالب وأضف mymanga://auth-callback في Redirect URLs:"
-                                                    AppLanguage.FR -> "Dans Supabase : Authentication → Email Templates → Confirm signup, collez ce modèle et ajoutez mymanga://auth-callback aux Redirect URLs :"
-                                                    AppLanguage.EN -> "In Supabase: Authentication → Email Templates → Confirm signup, paste this template and add mymanga://auth-callback to Redirect URLs:"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = tokenTemplateSnippet,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = AuroraCyan,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(ElevatedObsidian, RoundedCornerShape(8.dp))
-                                                    .padding(8.dp)
-                                            )
-                                            OutlinedButton(
-                                                onClick = {
-                                                    clipboard.setText(AnnotatedString(tokenTemplateSnippet))
-                                                    copiedTemplate = true
-                                                },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(48.dp)
-                                                    .testTag("copy_otp_template_button")
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    when (currentLang) {
-                                                        AppLanguage.AR -> if (copiedTemplate) "✓ تم نسخ القالب" else "نسخ قالب Confirm signup"
-                                                        AppLanguage.FR -> if (copiedTemplate) "✓ Modèle copié" else "Copier le modèle"
-                                                        AppLanguage.EN -> if (copiedTemplate) "✓ Template copied" else "Copy Confirm signup template"
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
                                 HorizontalDivider(color = HairlineSlate)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     TextButton(
-                                        onClick = { onResendSignupOtp() },
+                                        onClick = {
+                                            formError = null
+                                            onClearAuthError()
+                                            onResendSignupOtp()
+                                        },
                                         enabled = !isBusy && otpCooldownSeconds <= 0,
                                         modifier = Modifier.testTag("resend_otp_button")
                                     ) {
                                         Text(
                                             when (currentLang) {
-                                                AppLanguage.AR -> if (otpCooldownSeconds > 0) "إعادة إرسال (${otpCooldownSeconds}ث)" else "إعادة إرسال الرمز"
-                                                AppLanguage.FR -> if (otpCooldownSeconds > 0) "Renvoyer (${otpCooldownSeconds}s)" else "Renvoyer le code"
-                                                AppLanguage.EN -> if (otpCooldownSeconds > 0) "Resend (${otpCooldownSeconds}s)" else "Resend Code"
+                                                AppLanguage.AR -> if (otpCooldownSeconds > 0) "إعادة إرسال (${otpCooldownSeconds}ث)" else "إعادة إرسال الرابط"
+                                                AppLanguage.FR -> if (otpCooldownSeconds > 0) "Renvoyer (${otpCooldownSeconds}s)" else "Renvoyer le lien"
+                                                AppLanguage.EN -> if (otpCooldownSeconds > 0) "Resend (${otpCooldownSeconds}s)" else "Resend Email"
                                             }
                                         )
                                     }
                                     TextButton(
                                         onClick = {
-                                            otpCode = ""
-                                            confirmationLink = ""
-                                            showLinkInput = false
-                                            showTemplateHelp = false
-                                            copiedTemplate = false
                                             formError = null
                                             isSignUpMode = true
                                             onClearPendingVerification()

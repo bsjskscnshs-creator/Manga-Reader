@@ -767,7 +767,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             _pendingVerificationDisplayName.value = normalizedName
             pendingVerificationPassword = password
             startOtpCooldown(remaining)
-            val msg = "تم إرسال رمز تحقق إلى $normalizedEmail منذ لحظات. يرجى الانتظار ${remaining} ثانية قبل إعادة الإرسال."
+            val msg = "تم إرسال رسالة التفعيل إلى $normalizedEmail منذ لحظات. يرجى الانتظار ${remaining} ثانية قبل إعادة الإرسال."
             _authInfoMessage.value = msg
             _uiMessage.value = msg
             return
@@ -785,7 +785,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                         _pendingVerificationEmail.value = normalizedEmail
                         _pendingVerificationDisplayName.value = normalizedName
                         pendingVerificationPassword = password
-                        _authInfoMessage.value = "تم طلب رسالة التفعيل إلى $normalizedEmail. تحقق من البريد الوارد والرسائل غير المرغوب فيها (Spam/Promotions)."
+                        _authInfoMessage.value = null
                         _uiMessage.value = confirmEmailHint
                         recordOtpSent(normalizedEmail, 60)
                     }
@@ -894,7 +894,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 .onFailure { err ->
                     val raw = err.message.orEmpty()
                     val msg = if (raw.contains("غير مؤكد")) {
-                        "لم يتم تأكيد البريد بعد في الخادم. افتح رسالة التفعيل (وتحقق من Spam/Promotions) واضغط الرابط أو أدخل الرمز الرقمي."
+                        "لم يتم تأكيد البريد الإلكتروني بعد. افتح رسالة التفعيل واضغط على الرابط ثم أعد المحاولة."
                     } else {
                         raw.ifBlank { "تعذر التحقق من حالة التفعيل حالياً." }
                     }
@@ -920,12 +920,12 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             repository.resendSignupOtp(email)
                 .onSuccess {
                     recordOtpSent(email, 60)
-                    val msg = "✓ تم إعادة إرسال رسالة التحقق إلى $email. تحقق من الوارد وSpam/Promotions."
+                    val msg = "✓ تم إعادة إرسال رابط التفعيل إلى $email."
                     _authInfoMessage.value = msg
                     _uiMessage.value = msg
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "تعذر إعادة إرسال رمز التحقق."
+                    val msg = err.message ?: "تعذر إعادة إرسال رابط التفعيل."
                     _authError.value = msg
                     _uiMessage.value = msg
                 }
