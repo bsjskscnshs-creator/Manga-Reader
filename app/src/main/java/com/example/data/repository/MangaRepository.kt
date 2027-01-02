@@ -33,6 +33,8 @@ import com.example.data.local.RatingEntity
 import com.example.data.local.ReadingHistoryEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.SourceEntity
+import com.example.data.remote.AuthCallbackParseResult
+import com.example.data.remote.AuthCallbackParser
 import com.example.data.remote.AuthResultData
 import com.example.data.remote.AuthSettingsStatus
 import com.example.data.remote.PingResult
@@ -817,42 +819,63 @@ class MangaRepository(
     }
 
     suspend fun handleOAuthCallback(uri: Uri): Result<StoredSession> {
-        val params = linkedMapOf<String, String>()
-        listOfNotNull(uri.encodedQuery, uri.encodedFragment).forEach { part ->
-            part.split("&").forEach { pair ->
-                if (pair.isNotBlank()) {
-                    val idx = pair.indexOf('=')
-                    if (idx > 0) {
-                        val k = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8.name())
-                        val v = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8.name())
-                        params[k] = v
-                    }
-                }
-            }
+        return handleParsedCallback(uri.toString(), fallbackDisplayName = "")
+    }
+
+    suspend fun verifyConfirmationLink(rawLink: String, displayName: String = ""): Result<StoredSession> {
+        return handleParsedCallback(rawLink, fallbackDisplayName = displayName)
+    }
+
+    private suspend fun handleParsedCallback(rawUrl: String, fallbackDisplayName: String): Result<StoredSession> {
+        val parsedResult = AuthCallbackParser.parse(rawUrl)
+        val callback = when (parsedResult) {
+            is AuthCallbackParseResult.Rejected -> return Result.failure(Exception(parsedResult.reasonAr))
+            is AuthCallbackParseResult.Valid -> parsedResult.callback
         }
-        val errDesc = params["error_description"] ?: params["error"]
-        if (!errDesc.isNullOrBlank()) {
-            val localized = SupabaseErrorTranslator.translateHttpError(400, errDesc, params["error"].orEmpty())
+
+        val errDesc = callback.errorDescription.ifBlank { callback.error }
+        if (errDesc.isNotBlank()) {
+            val localized = SupabaseErrorTranslator.translateHttpError(400, errDesc, callback.error)
             return Result.failure(Exception(localized))
         }
-        val accessToken = params["access_token"].orEmpty()
-        val refreshToken = params["refresh_token"].orEmpty()
-        if (accessToken.isNotBlank()) {
-            return supabase.getUserFromAccessToken(accessToken, refreshToken)
+
+        if (callback.accessToken.isNotBlank()) {
+            return supabase.getUserFromAccessToken(callback.accessToken, callback.refreshToken)
+                .map { auth ->
+                    val merged = if (fallbackDisplayName.isNotBlank() && auth.displayName.isBlank()) {
+                        auth.copy(displayName = fallbackDisplayName.trim())
+                    } else auth
+                    finalizeAuthSession(merged)
+                }
+        }
+
+        val verifyHash = callback.tokenHash.ifBlank { callback.token }
+        if (verifyHash.isNotBlank()) {
+            val verifyType = callback.type.ifBlank { "signup" }
+            return supabase.verifyTokenHash(verifyHash, verifyType, fallbackDisplayName)
                 .map { auth -> finalizeAuthSession(auth) }
         }
-        val authCode = params["code"].orEmpty()
-        if (authCode.isNotBlank()) {
+
+        if (callback.code.isNotBlank()) {
             val verifier = preferences.consumePendingPkceVerifier()
             if (verifier.isBlank()) {
                 return Result.failure(
-                    Exception("انتهت جلسة PKCE المؤقتة. يرجى الضغط على تسجيل الدخول بحساب Google مرة أخرى.")
+                    Exception(
+                        if (callback.isSignupVerification) {
+                            "تم فتح رابط التأكيد لكن لا توجد جلسة PKCE محفوظة على هذا الجهاز. إذا تم تأكيد البريد بنجاح، سجّل الدخول مباشرة بالبريد وكلمة المرور."
+                        } else {
+                            "انتهت جلسة PKCE المؤقتة. إذا كان هذا رابط تأكيد بريد، جرّب تسجيل الدخول مباشرة بالبريد وكلمة المرور، أو أعد الضغط على تسجيل الدخول بحساب Google."
+                        }
+                    )
                 )
             }
-            return supabase.exchangePkceCode(authCode, verifier)
+            return supabase.exchangePkceCode(callback.code, verifier)
                 .map { auth -> finalizeAuthSession(auth) }
         }
-        return Result.failure(Exception("لم يكتمل تسجيل الدخول عبر Google (لم يُعثر على رمز الجلسة أو رمز التحقق)."))
+
+        return Result.failure(
+            Exception("لم يُعثر على رمز تأكيد أو جلسة صالحة داخل الرابط. تأكد من نسخ الرابط كاملاً من رسالة التفعيل.")
+        )
     }
 
     suspend fun signUp(email: String, password: String, displayName: String): Result<Boolean> {
@@ -868,7 +891,7 @@ class MangaRepository(
     }
 
     suspend fun verifySignupOtp(email: String, token: String, displayName: String = ""): Result<StoredSession> {
-        val res = supabase.verifySignupOtp(email, token)
+        val res = supabase.verifySignupOtp(email, token, fallbackDisplayName = displayName)
         return res.mapCatching { auth ->
             val session = finalizeAuthSession(auth)
             val cleanName = displayName.trim()

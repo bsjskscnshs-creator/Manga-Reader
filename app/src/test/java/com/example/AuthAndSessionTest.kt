@@ -500,7 +500,30 @@ class AuthAndSessionTest {
         assertNotNull(auth)
         assertEquals("signup_jwt", auth!!.accessToken)
         assertEquals("Auto Reader", auth.displayName)
-        assertTrue(requests.single().url.toString().endsWith("/auth/v1/signup"))
+        val signupUrl = requests.single().url
+        assertEquals("/auth/v1/signup", signupUrl.encodedPath)
+        assertEquals("mymanga://auth-callback", signupUrl.queryParameter("redirect_to"))
+
+        val (dupClient, _) = fakeClient {
+            200 to """{"id":"u_dup","email":"taken@example.com","identities":[]}"""
+        }
+        val dupResult = dupClient.signUp("taken@example.com", "secret123", "Dup Reader")
+        assertTrue(dupResult.isFailure)
+        assertTrue(dupResult.exceptionOrNull()?.message.orEmpty().contains("مسجل مسبقاً"))
+
+        val (hashClient, hashRequests) = fakeClient {
+            200 to """
+                {
+                  "access_token": "hash_jwt",
+                  "refresh_token": "hash_refresh",
+                  "user": { "id": "u3", "email": "verified@example.com" }
+                }
+            """.trimIndent()
+        }
+        val hashResult = hashClient.verifyTokenHash("tok_hash_123", "signup", "Verified Reader")
+        assertTrue(hashResult.isSuccess)
+        assertEquals("hash_jwt", hashResult.getOrThrow().accessToken)
+        assertEquals("/auth/v1/verify", hashRequests.single().url.encodedPath)
     }
 
     @Test

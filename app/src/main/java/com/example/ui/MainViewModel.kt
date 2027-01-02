@@ -164,6 +164,11 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     private val _pendingVerificationDisplayName = MutableStateFlow("")
     val pendingVerificationDisplayName: StateFlow<String> = _pendingVerificationDisplayName.asStateFlow()
 
+    /** Volatile in-memory copy strictly used for the "Already confirmed via email link?" check; never persisted or logged. */
+    private var pendingVerificationPassword: String = ""
+
+    private val lastOtpSentAtByEmail = mutableMapOf<String, Long>()
+
     private val _otpCooldownSeconds = MutableStateFlow(0)
     val otpCooldownSeconds: StateFlow<Int> = _otpCooldownSeconds.asStateFlow()
     private var otpCooldownJob: kotlinx.coroutines.Job? = null
@@ -269,9 +274,24 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         _authInfoMessage.value = null
     }
 
+    private fun remainingCooldownForEmail(email: String, cooldownSeconds: Int = 60): Int {
+        val lastSentAt = lastOtpSentAtByEmail[email.trim().lowercase()] ?: return 0
+        val elapsedSec = ((System.currentTimeMillis() - lastSentAt) / 1000L).toInt()
+        return (cooldownSeconds - elapsedSec).coerceAtLeast(0)
+    }
+
+    private fun recordOtpSent(email: String, cooldownSeconds: Int = 60) {
+        val key = email.trim().lowercase()
+        if (key.isNotEmpty()) {
+            lastOtpSentAtByEmail[key] = System.currentTimeMillis()
+        }
+        startOtpCooldown(cooldownSeconds)
+    }
+
     private fun startOtpCooldown(seconds: Int = 60) {
         otpCooldownJob?.cancel()
         _otpCooldownSeconds.value = seconds.coerceAtLeast(0)
+        if (_otpCooldownSeconds.value <= 0) return
         otpCooldownJob = viewModelScope.launch {
             while (_otpCooldownSeconds.value > 0) {
                 delay(1000L)
@@ -280,12 +300,23 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun clearPendingVerification() {
+    fun clearPendingVerification(clearMessages: Boolean = true) {
         otpCooldownJob?.cancel()
         otpCooldownJob = null
         _otpCooldownSeconds.value = 0
         _pendingVerificationEmail.value = null
         _pendingVerificationDisplayName.value = ""
+        pendingVerificationPassword = ""
+        if (clearMessages) {
+            _authError.value = null
+            _authInfoMessage.value = null
+        }
+    }
+
+    override fun onCleared() {
+        otpCooldownJob?.cancel()
+        pendingVerificationPassword = ""
+        super.onCleared()
     }
 
     fun clearProfileSaveError() {
@@ -692,6 +723,9 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
     }
 
     fun handleOAuthCallbackUri(uri: Uri) {
+        val parsed = com.example.data.remote.AuthCallbackParser.parse(uri.toString())
+        val isSignupLink = parsed is com.example.data.remote.AuthCallbackParseResult.Valid &&
+            parsed.callback.isSignupVerification
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
@@ -700,10 +734,18 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                 .onSuccess {
                     clearPendingVerification()
                     val roleNote = if (it.isDeveloperAuthorized) " · وضع المطور" else ""
-                    _uiMessage.value = "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
+                    _uiMessage.value = if (isSignupLink) {
+                        "✓ تم تأكيد البريد الإلكتروني وتفعيل الحساب: ${it.email}$roleNote"
+                    } else {
+                        "✓ تم تسجيل الدخول عبر Google: ${it.email}$roleNote"
+                    }
                 }
                 .onFailure {
-                    val msg = it.message ?: "فشل إتمام الدخول عبر Google."
+                    val msg = it.message ?: if (isSignupLink) {
+                        "تعذر إتمام تأكيد البريد الإلكتروني من الرابط."
+                    } else {
+                        "فشل إتمام الدخول عبر Google."
+                    }
                     if (msg.contains("غير مفعّل")) {
                         _authInfoMessage.value = googleDisabledGuidance()
                     } else {
@@ -719,6 +761,17 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         if (_isBusy.value) return
         val normalizedEmail = email.trim()
         val normalizedName = displayName.trim()
+        val remaining = remainingCooldownForEmail(normalizedEmail)
+        if (remaining > 0) {
+            _pendingVerificationEmail.value = normalizedEmail
+            _pendingVerificationDisplayName.value = normalizedName
+            pendingVerificationPassword = password
+            startOtpCooldown(remaining)
+            val msg = "تم إرسال رمز تحقق إلى $normalizedEmail منذ لحظات. يرجى الانتظار ${remaining} ثانية قبل إعادة الإرسال."
+            _authInfoMessage.value = msg
+            _uiMessage.value = msg
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
@@ -731,9 +784,10 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
                     } else {
                         _pendingVerificationEmail.value = normalizedEmail
                         _pendingVerificationDisplayName.value = normalizedName
-                        _authInfoMessage.value = "تم إرسال رمز التحقق إلى $normalizedEmail. أدخل الرمز هنا لتفعيل الحساب."
+                        pendingVerificationPassword = password
+                        _authInfoMessage.value = "تم طلب رسالة التفعيل إلى $normalizedEmail. تحقق من البريد الوارد والرسائل غير المرغوب فيها (Spam/Promotions)."
                         _uiMessage.value = confirmEmailHint
-                        startOtpCooldown(60)
+                        recordOtpSent(normalizedEmail, 60)
                     }
                 }
                 .onFailure {
@@ -745,10 +799,15 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
-    fun verifySignupOtp(code: String) {
+    fun verifySignupOtp(codeOrLink: String) {
         if (_isBusy.value) return
+        val raw = codeOrLink.trim()
+        if (com.example.data.remote.AuthCallbackParser.looksLikeUrl(raw)) {
+            verifyConfirmationLink(raw)
+            return
+        }
         val email = _pendingVerificationEmail.value.orEmpty().trim()
-        val cleanCode = code.trim()
+        val cleanCode = com.example.data.remote.AuthCallbackParser.normalizeOtpToken(raw)
         if (email.isBlank()) {
             val msg = "لا يوجد بريد قيد الانتظار. أنشئ حساباً أولاً."
             _authError.value = msg
@@ -756,7 +815,7 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
             return
         }
         if (cleanCode.length < 4) {
-            val msg = "يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني."
+            val msg = "يرجى إدخال رمز التحقق المكوّن من 6 إلى 8 أرقام (أو لصق رابط التأكيد كاملاً)."
             _authError.value = msg
             _uiMessage.value = msg
             return
@@ -781,17 +840,87 @@ class MainViewModel(val repository: MangaRepository) : ViewModel() {
         }
     }
 
+    fun verifyConfirmationLink(rawLink: String) {
+        if (_isBusy.value) return
+        val cleanLink = rawLink.trim()
+        if (cleanLink.isBlank()) {
+            val msg = "يرجى لصق رابط التأكيد من رسالة البريد الإلكتروني أولاً."
+            _authError.value = msg
+            _uiMessage.value = msg
+            return
+        }
+        val displayName = _pendingVerificationDisplayName.value
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            _authInfoMessage.value = null
+            repository.verifyConfirmationLink(cleanLink, displayName)
+                .onSuccess { sessionData ->
+                    clearPendingVerification()
+                    val roleNote = if (sessionData.isDeveloperAuthorized) " · وضع المطور" else ""
+                    _uiMessage.value = "✓ تم تأكيد البريد وتفعيل الحساب: ${sessionData.email}$roleNote"
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "تعذر التحقق من رابط التأكيد."
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun checkConfirmedViaEmailLink() {
+        if (_isBusy.value) return
+        val email = _pendingVerificationEmail.value.orEmpty().trim()
+        val password = pendingVerificationPassword
+        if (email.isBlank() || password.isBlank()) {
+            clearPendingVerification(clearMessages = false)
+            _authError.value = null
+            val msg = "إذا ضغطت على رابط التفعيل في بريدك الإلكتروني، يمكنك الآن تسجيل الدخول بالبريد وكلمة المرور."
+            _authInfoMessage.value = msg
+            _uiMessage.value = msg
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _authError.value = null
+            _authInfoMessage.value = null
+            repository.signIn(email, password)
+                .onSuccess { sessionData ->
+                    clearPendingVerification()
+                    val roleNote = if (sessionData.isDeveloperAuthorized) " · وضع المطور" else ""
+                    _uiMessage.value = "✓ تم تأكيد البريد وتسجيل الدخول: ${sessionData.email}$roleNote"
+                }
+                .onFailure { err ->
+                    val raw = err.message.orEmpty()
+                    val msg = if (raw.contains("غير مؤكد")) {
+                        "لم يتم تأكيد البريد بعد في الخادم. افتح رسالة التفعيل (وتحقق من Spam/Promotions) واضغط الرابط أو أدخل الرمز الرقمي."
+                    } else {
+                        raw.ifBlank { "تعذر التحقق من حالة التفعيل حالياً." }
+                    }
+                    _authError.value = msg
+                    _uiMessage.value = msg
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun resendSignupOtp() {
-        if (_isBusy.value || _otpCooldownSeconds.value > 0) return
+        if (_isBusy.value) return
         val email = _pendingVerificationEmail.value.orEmpty().trim()
         if (email.isBlank()) return
+        val remaining = maxOf(_otpCooldownSeconds.value, remainingCooldownForEmail(email))
+        if (remaining > 0) {
+            startOtpCooldown(remaining)
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             _authError.value = null
             repository.resendSignupOtp(email)
                 .onSuccess {
-                    startOtpCooldown(60)
-                    val msg = "✓ تم إعادة إرسال رمز التحقق إلى $email"
+                    recordOtpSent(email, 60)
+                    val msg = "✓ تم إعادة إرسال رسالة التحقق إلى $email. تحقق من الوارد وSpam/Promotions."
                     _authInfoMessage.value = msg
                     _uiMessage.value = msg
                 }

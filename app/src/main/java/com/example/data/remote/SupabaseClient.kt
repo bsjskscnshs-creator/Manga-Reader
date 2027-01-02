@@ -101,6 +101,21 @@ object SupabaseErrorTranslator {
                 combined.contains("signups not allowed") ->
                 "إنشاء الحسابات الجديدة معطّل حالياً في إعدادات Supabase Auth."
 
+            combined.contains("email_provider_disabled") ->
+                "التسجيل عبر البريد الإلكتروني معطّل حالياً في إعدادات Supabase Auth."
+
+            combined.contains("email_address_not_authorized") ->
+                "خادم البريد الافتراضي في Supabase لا يسمح بالإرسال إلى هذا البريد بعد. اربط مزوّد SMTP مخصص أو أضف البريد لقائمة الفريق في Supabase."
+
+            combined.contains("error sending confirmation email") ||
+                combined.contains("error sending magic link") ||
+                combined.contains("smtp") ->
+                "تعذر إرسال رسالة التفعيل من خادم البريد (SMTP) في Supabase. تحقق من إعدادات البريد في لوحة التحكم ثم حاول مجدداً."
+
+            combined.contains("over_email_send_rate_limit") ||
+                combined.contains("email_send_rate_limit") ->
+                "تم تجاوز الحد المسموح لإرسال رسائل التحقق حالياً. يرجى الانتظار بضع دقائق ثم إعادة المحاولة."
+
             combined.contains("weak password") ||
                 combined.contains("password should be") ->
                 "كلمة المرور ضعيفة. يرجى استخدام كلمة مرور مكوّنة من 6 أحرف على الأقل."
@@ -123,6 +138,7 @@ object SupabaseErrorTranslator {
                 "انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى."
 
             combined.contains("invalid email") ||
+                combined.contains("email_address_invalid") ||
                 combined.contains("unable to validate email") ->
                 "صيغة البريد الإلكتروني غير صحيحة."
 
@@ -589,14 +605,50 @@ class SupabaseClient(
         }
     }
 
-    suspend fun signUp(email: String, password: String, displayName: String): Result<AuthResultData?> =
+    private fun authKeyGuardFailure(): Result<Nothing>? {
+        if (isServiceRoleProvided()) {
+            return Result.failure(
+                SupabaseHttpException(
+                    0,
+                    "service_role_rejected",
+                    "خطأ أمني: تم رفض مفتاح Service Role / Secret. استخدم مفتاح Publishable/Anon فقط."
+                )
+            )
+        }
+        if (!hasValidKey()) {
+            return Result.failure(
+                SupabaseHttpException(
+                    0,
+                    "missing_anon_key",
+                    "مفتاح SUPABASE_ANON_KEY غير مضاف بعد في إعدادات البناء (Secrets)."
+                )
+            )
+        }
+        return null
+    }
+
+    suspend fun signUp(
+        email: String,
+        password: String,
+        displayName: String,
+        redirectTo: String = SupabaseConfig.OAUTH_REDIRECT_URI
+    ): Result<AuthResultData?> =
         withContext(Dispatchers.IO) {
+            authKeyGuardFailure()?.let { return@withContext it }
             try {
                 val payload = JSONObject()
                     .put("email", email.trim())
                     .put("password", password)
                     .put("data", JSONObject().put("display_name", displayName.trim()))
-                val url = "${baseUrl()}/auth/v1/signup"
+                val url = "${baseUrl()}/auth/v1/signup".toHttpUrlOrNull()
+                    ?.newBuilder()
+                    ?.apply {
+                        if (redirectTo.isNotBlank()) {
+                            addQueryParameter("redirect_to", redirectTo)
+                        }
+                    }
+                    ?.build()
+                    ?: return@withContext Result.failure(IllegalArgumentException("Invalid signup URL"))
                 val req = baseHeaders(
                     Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
                 ).build()
@@ -605,8 +657,19 @@ class SupabaseClient(
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(buildHttpFailure(resp.code, body))
                     }
-                    val json = JSONObject(body)
+                    val json = JSONObject(body.ifBlank { "{}" })
                     val accessToken = json.optString("access_token")
+                    val userObj = json.optJSONObject("user") ?: json
+                    val identitiesCount = userObj.optJSONArray("identities")?.length()
+                    if (AuthCallbackParser.isObfuscatedExistingUser(accessToken.isNotBlank(), identitiesCount)) {
+                        return@withContext Result.failure(
+                            SupabaseHttpException(
+                                httpCode = 409,
+                                rawMessage = "user_already_exists",
+                                localizedMessageAr = "هذا البريد الإلكتروني مسجل مسبقاً. يمكنك تسجيل الدخول أو استخدام استعادة كلمة المرور."
+                            )
+                        )
+                    }
                     if (accessToken.isBlank()) {
                         return@withContext Result.success(null)
                     }
@@ -632,10 +695,17 @@ class SupabaseClient(
      */
     suspend fun verifySignupOtp(email: String, token: String, fallbackDisplayName: String = ""): Result<AuthResultData> =
         withContext(Dispatchers.IO) {
+            authKeyGuardFailure()?.let { return@withContext it }
+            val normalizedToken = AuthCallbackParser.normalizeOtpToken(token)
+            if (normalizedToken.isBlank()) {
+                return@withContext Result.failure(
+                    SupabaseHttpException(400, "empty_otp", "يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني.")
+                )
+            }
             try {
                 val payload = JSONObject()
                     .put("email", email.trim())
-                    .put("token", token.trim())
+                    .put("token", normalizedToken)
                     .put("type", "signup")
                 val url = "${baseUrl()}/auth/v1/verify"
                 val req = baseHeaders(
@@ -646,8 +716,17 @@ class SupabaseClient(
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(buildHttpFailure(resp.code, body))
                     }
-                    val json = JSONObject(body)
+                    val json = JSONObject(body.ifBlank { "{}" })
                     val accessToken = json.optString("access_token")
+                    if (accessToken.isBlank()) {
+                        return@withContext Result.failure(
+                            SupabaseHttpException(
+                                httpCode = resp.code,
+                                rawMessage = "missing_access_token",
+                                localizedMessageAr = "تم قبول الطلب لكن لم يُرجع Supabase جلسة دخول صالحة. جرّب تسجيل الدخول مباشرة بالبريد وكلمة المرور."
+                            )
+                        )
+                    }
                     val parsed = extractAuthUser(
                         json = json,
                         accessToken = accessToken,
@@ -666,14 +745,88 @@ class SupabaseClient(
         }
 
     /**
-     * Resends the signup confirmation OTP code (POST /auth/v1/resend).
+     * Verifies a Supabase confirmation token_hash from a deep-link or email confirmation URL
+     * (POST /auth/v1/verify with token_hash + allowlisted type).
      */
-    suspend fun resendSignupOtp(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun verifyTokenHash(
+        tokenHash: String,
+        type: String = "signup",
+        fallbackDisplayName: String = ""
+    ): Result<AuthResultData> = withContext(Dispatchers.IO) {
+        authKeyGuardFailure()?.let { return@withContext it }
+        val cleanHash = tokenHash.trim()
+        val safeType = type.trim().lowercase().ifBlank { "signup" }
+        if (cleanHash.isBlank()) {
+            return@withContext Result.failure(
+                SupabaseHttpException(400, "empty_token_hash", "لم يُعثر على رمز تأكيد صالح داخل الرابط.")
+            )
+        }
+        if (safeType !in AuthCallbackParser.ALLOWED_VERIFY_TYPES) {
+            return@withContext Result.failure(
+                SupabaseHttpException(400, "invalid_verify_type", "نوع رابط التأكيد غير مدعوم.")
+            )
+        }
+        try {
+            val payload = JSONObject()
+                .put("token_hash", cleanHash)
+                .put("type", safeType)
+            val url = "${baseUrl()}/auth/v1/verify"
+            val req = baseHeaders(
+                Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
+            ).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(buildHttpFailure(resp.code, body))
+                }
+                val json = JSONObject(body.ifBlank { "{}" })
+                val accessToken = json.optString("access_token")
+                if (accessToken.isBlank()) {
+                    return@withContext Result.failure(
+                        SupabaseHttpException(
+                            httpCode = resp.code,
+                            rawMessage = "missing_access_token",
+                            localizedMessageAr = "تم تأكيد البريد الإلكتروني لكن لم تُرجع جلسة دخول. يمكنك تسجيل الدخول الآن بالبريد وكلمة المرور."
+                        )
+                    )
+                }
+                val parsed = extractAuthUser(
+                    json = json,
+                    accessToken = accessToken,
+                    refreshToken = json.optString("refresh_token")
+                )
+                Result.success(
+                    parsed.copy(
+                        displayName = fallbackDisplayName.trim().ifBlank { parsed.displayName }
+                    )
+                )
+            }
+        } catch (t: Throwable) {
+            Result.failure(Exception(SupabaseErrorTranslator.translateNetworkError(t), t))
+        }
+    }
+
+    /**
+     * Resends the signup confirmation OTP / confirmation link (POST /auth/v1/resend).
+     */
+    suspend fun resendSignupOtp(
+        email: String,
+        redirectTo: String = SupabaseConfig.OAUTH_REDIRECT_URI
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        authKeyGuardFailure()?.let { return@withContext it }
         try {
             val payload = JSONObject()
                 .put("email", email.trim())
                 .put("type", "signup")
-            val url = "${baseUrl()}/auth/v1/resend"
+            val url = "${baseUrl()}/auth/v1/resend".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.apply {
+                    if (redirectTo.isNotBlank()) {
+                        addQueryParameter("redirect_to", redirectTo)
+                    }
+                }
+                ?.build()
+                ?: return@withContext Result.failure(IllegalArgumentException("Invalid resend URL"))
             val req = baseHeaders(
                 Request.Builder().url(url).post(payload.toString().toRequestBody(jsonMedia))
             ).build()
